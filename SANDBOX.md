@@ -62,6 +62,47 @@ environment of `machine start`, and are never written to the VM, its record or a
   paths it needs, and the declared mounts, not the rest of your home. If Landlock is missing, `vk` warns
   and starts anyway. `VANKILA_NO_CONFINE=1` turns this off, and only on the host.
 
+## Audit log
+
+Every `vk` run appends security events to `~/.local/state/vankila/audit/<machine>.jsonl`, one JSON
+object per line, so you can work out afterwards what a session did at its boundary. The log is on the
+host, outside every mount, so the guest can't edit or delete it. `vk rm --state` keeps it. Read it with
+`vk audit` (`-n 0` for everything, `--event egress` to filter, `--json` for raw lines, `--path` for the
+file), which works even while `vankila.toml` awaits approval.
+
+Each line has `ts`, `event`, `session` (one id per `vk` process, to tell concurrent sessions apart),
+`pid`, `machine` and `root`. The events:
+
+| Event | When |
+|---|---|
+| `session.start`, `session.end` | A command runs in the sandbox: the command, working directory, exit code, duration, any error |
+| `sandbox.config` | Each session: allow list, private ranges, mounts, ports, image, and bound credentials by name, host and source |
+| `vm.create`, `vm.start`, `vm.stop`, `vm.delete` | Machine lifecycle; `vm.start` records how the VM process was confined |
+| `vm.drift` | The config no longer matches the machine: what changed, and whether it was recreated |
+| `egress.denied` | A blocked connection, as smolvm reported it, logged once |
+| `allowlist.update`, `allow.added` | The allow list changed live, or `vk allow` added a host |
+| `trust.approved`, `trust.refused`, `trust.deletion_accepted` | `vankila.toml` decisions, with SHA-256 digests; an approval records the approved text |
+| `git.changed` | The guest changed git hooks or config, which run on the host |
+| `auth.stored`, `auth.removed` | `vk auth` changed a stored secret (the name only) |
+| `snapshot`, `snapshot.failed`, `setup.run`, `disk.low` | The safety nets and project setup |
+
+Secret values are never written, only credential names, hosts and where each value came from.
+
+What it doesn't cover:
+
+- **Only what crosses the boundary.** Commands the agent runs and files it changes inside the VM aren't
+  logged. The harness's own transcripts are in `projects/<machine>/claude/` and `pi/`, but those are
+  guest-writable, so a compromised guest can rewrite them.
+- **Blocked connections are collected, not streamed.** `vk` reads smolvm's egress events when a session
+  starts or ends, and before `vk stop`, `vk rm` or a recreate. If smolvm drops events before then, from
+  its own buffer limit or a machine deleted outside `vk`, they are lost. Allowed connections aren't
+  recorded at all.
+- **The guest can fill it.** Blocked connections are guest-driven. The log keeps five 16 MiB files, so a
+  flood can push out the oldest entries, but not edit or hide recent ones.
+- **The host user can change it.** It's a record against the guest, not tamper-proof against anything
+  running as you on the host. Ship it elsewhere if that matters.
+- **A failed write only warns.** Logging never stops a session.
+
 ## Known weaknesses
 
 The first group lets a guest get data out or act beyond the project. `vk selftest` re-checks the egress

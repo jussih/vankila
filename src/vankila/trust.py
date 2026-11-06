@@ -17,6 +17,7 @@ import stat
 import sys
 from pathlib import Path
 
+from . import audit
 from .config import PROJECT_FILE, Project, find_root, project_from_text, state_home
 from .ui import Fail, bold, clean, confirm, dim, green, red, say
 
@@ -79,13 +80,17 @@ def _show_diff(approved: str, text: str) -> None:
 def _confirm_deletion(project: Project, approved: str) -> None:
     """A deleted file isn't "no config": it restores the broader defaults."""
     if not sys.stdin.isatty():
+        audit.record(project, "trust.refused", change="deleted, without a terminal",
+                     approved_sha256=audit.text_digest(approved))
         raise Fail(f"{PROJECT_FILE} was deleted and needs approval", "run: vk trust")
     say(bold(f"{project.root / PROJECT_FILE} was deleted. The agent can do that, so check it."))
     say("Without it the built-in defaults apply, which may allow more. The approved file said:")
     _show_diff(approved, "")
     if not confirm("Accept the deletion and use the defaults?", default=False):
+        audit.record(project, "trust.refused", change="deleted", approved_sha256=audit.text_digest(approved))
         raise Fail(f"deleting {PROJECT_FILE} not approved", "restore the file, or run `vk trust` when ready")
     forget(project)
+    audit.record(project, "trust.deletion_accepted", approved_sha256=audit.text_digest(approved))
 
 
 def ensure_trusted(project: Project, force_prompt: bool = False) -> str | None:
@@ -98,7 +103,9 @@ def ensure_trusted(project: Project, force_prompt: bool = False) -> str | None:
         return None
     if text == approved and not force_prompt:
         return text
+    digests = {"sha256": audit.text_digest(text), "approved_sha256": audit.text_digest(approved)}
     if not sys.stdin.isatty():
+        audit.record(project, "trust.refused", change="unapproved without a terminal", **digests)
         raise Fail(f"{PROJECT_FILE} is new or changed and needs approval", "run: vk trust")
     if approved is None:
         say(bold(f"{project.root / PROJECT_FILE} hasn't been approved yet:"))
@@ -108,8 +115,11 @@ def ensure_trusted(project: Project, force_prompt: bool = False) -> str | None:
         say(bold(f"{PROJECT_FILE} changed. The agent can edit this file, so check it:"))
         _show_diff(approved, text)
     if not confirm("Apply this config?", default=False):
+        audit.record(project, "trust.refused", change="declined", **digests)
         raise Fail(f"{PROJECT_FILE} not approved", "fix it, or run `vk trust` when ready")
     record(project, text)
+    # The text itself, so the log alone shows what was in force; it holds no secret values.
+    audit.record(project, "trust.approved", **digests, text=text)
     return text
 
 

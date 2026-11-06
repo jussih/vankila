@@ -153,17 +153,20 @@ class Smol:
             raise Fail(f"smolvm {' '.join(args[:2])} failed: {message}")
         return proc
 
-    def start(self, name: str, env: dict[str, str], read_write: list[str], read_only: list[str]) -> None:
-        """Start the VM with its process limited to the given host paths, where the kernel allows."""
+    def start(self, name: str, env: dict[str, str], read_write: list[str], read_only: list[str]) -> str:
+        """Start the VM with its process limited to the given host paths, where the kernel allows.
+
+        Returns how the VM process is confined, for the audit log.
+        """
         args = ("machine", "start", "--name", name)
         if os.environ.get(NO_CONFINE_ENV):
             warn(f"The VM process is not confined: {NO_CONFINE_ENV} is set.")
             self.run(*args, env=env)
-            return
+            return f"none ({NO_CONFINE_ENV} set)"
         if confine.abi_version() < 1:
             warn("The VM process is not confined: this kernel doesn't have Landlock enabled.")
             self.run(*args, env=env)
-            return
+            return "none (no Landlock)"
         cache_home = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
         spec = {
             "read_only": [*VMM_READ_ONLY, str(Path(self.binary).resolve().parent), *read_only],
@@ -178,6 +181,7 @@ class Smol:
             message = proc.stderr.decode(errors="replace").strip() or "no error output"
             raise Fail(f"smolvm machine start failed: {message}",
                        f"if the confinement is the cause, {NO_CONFINE_ENV}=1 turns it off")
+        return f"landlock (abi {confine.abi_version()})"
 
     def status(self, name: str) -> dict | None:
         proc = self.run("machine", "status", "--name", name, "--json", check=False)

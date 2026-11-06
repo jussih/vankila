@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from vankila import cli, config, confine, sandbox, seed, smol, trust  # noqa: E402
+from vankila import audit, cli, config, confine, sandbox, seed, smol, trust  # noqa: E402
 from vankila import ui  # noqa: E402
 from vankila.ui import Fail  # noqa: E402
 
@@ -615,6 +615,133 @@ class SafePrinting(Env):
 
 
 @unittest.skipUnless(confine.abi_version() >= 1, "needs Landlock")
+class Audit(Env):
+    def entries(self, event=None):
+        found = audit.read_entries(config.load_project(self.project, read_project_file=False))
+        return [e for e in found if event is None or e["event"] == event]
+
+    def set_denials(self, denials):
+        data = json.loads(self.state_file.read_text()) if self.state_file.exists() else {"machines": {}, "calls": []}
+        data["denials"] = denials
+        self.state_file.write_text(json.dumps(data))
+
+    def test_session_is_recorded_from_start_to_end(self):
+        self.assertEqual(self.vk("exit-seven"), 7)
+        events = [e["event"] for e in self.entries()]
+        for name in ("session.start", "sandbox.config", "vm.create", "vm.start", "session.end"):
+            self.assertIn(name, events)
+        self.assertLess(events.index("session.start"), events.index("session.end"))
+        start, end = self.entries("session.start")[0], self.entries("session.end")[0]
+        self.assertEqual(start["command"], ["exit-seven"])
+        self.assertEqual(end["exit_code"], 7)
+        self.assertTrue(end["vm_stopped"])
+        self.assertEqual(len({e["session"] for e in self.entries()}), 1)
+        self.assertIn("none", self.entries("vm.start")[0]["confinement"])
+
+    def test_secret_values_never_reach_the_log(self):
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-REALSECRET"}):
+            self.assertEqual(self.vk("true"), 0)
+        log = audit.log_path(config.load_project(self.project, read_project_file=False))
+        self.assertNotIn("REALSECRET", log.read_text())
+        creds = self.entries("sandbox.config")[0]["credentials"]
+        self.assertIn({"name": "anthropic", "env": "ANTHROPIC_API_KEY", "hosts": ["api.anthropic.com"],
+                       "source": "$ANTHROPIC_API_KEY"}, creds)
+
+    def test_each_blocked_connection_is_logged_once_and_escaped(self):
+        denial = {"dest": "evil\x1b]52;c;aGk=\x07.example.com:443", "operation": "tcp",
+                  "timestamp": "2030-01-01T00:00:00Z"}
+        self.assertEqual(self.vk("true"), 0)
+        self.set_denials([denial])
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(self.vk("blocked"), 0)
+        self.assertEqual(self.vk("true"), 0)
+        logged = self.entries("egress.denied")
+        self.assertEqual(len(logged), 1)
+        self.assertEqual(logged[0]["denial"], denial)
+        log = audit.log_path(config.load_project(self.project, read_project_file=False))
+        self.assertNotIn("\x1b", log.read_text())
+        self.assertEqual(self.vk("audit"), 0)
+        self.assertNotIn("\x1b", self.output)
+        self.assertIn("egress.denied", self.output)
+
+    def test_a_large_event_buffer_is_never_logged_twice(self):
+        project = config.load_project(self.project, read_project_file=False)
+        events = [{"dest": f"10.0.{i // 256}.{i % 256}:443", "operation": "tcp"} for i in range(25000)]
+        self.assertEqual(audit.log_denials(project, events), 25000)
+        self.assertEqual(audit.log_denials(project, events), 0)
+        self.assertEqual(audit.log_denials(project, events + [{"dest": "new:443"}]), 1)
+        self.assertEqual(len(self.entries("egress.denied")), 25001)
+
+    def test_seen_list_follows_what_smolvm_still_holds(self):
+        project = config.load_project(self.project, read_project_file=False)
+        old, new = {"dest": "old:443"}, {"dest": "new:443"}
+        audit.log_denials(project, [old])
+        audit.log_denials(project, [])           # nothing reported: keep the list
+        self.assertEqual(audit.log_denials(project, [old]), 0)
+        audit.log_denials(project, [new])        # smolvm dropped `old`
+        self.assertEqual(len(json.loads(audit._seen_path(project).read_text())), 1)
+        self.assertEqual(len(self.entries("egress.denied")), 2)
+
+    def test_denials_are_kept_before_the_machine_is_recreated(self):
+        self.assertEqual(self.vk("true"), 0)
+        self.set_denials([{"dest": "1.2.3.4:443", "operation": "tcp"}])
+        self.write_config("[sandbox]\ncpus = 2\n")
+        self.assertEqual(self.vk("-y", "true"), 0)
+        events = [e["event"] for e in self.entries()]
+        self.assertLess(events.index("egress.denied"), events.index("vm.delete"))
+        drift = self.entries("vm.drift")[0]
+        self.assertTrue(drift["recreated"])
+        self.assertEqual(drift["changes"]["cpus"], {"before": 4, "after": 2})
+
+    def test_log_survives_rm_state_and_is_private(self):
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(self.vk("rm", "--state"), 0)
+        self.assertIn("vm.delete", [e["event"] for e in self.entries()])
+        log = audit.log_path(config.load_project(self.project, read_project_file=False))
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(log.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_trust_decisions_are_logged_and_audit_works_while_unapproved(self):
+        (self.project / "vankila.toml").write_text("[sandbox]\ncpus = 2\n")
+        self.assertEqual(self.vk("true"), 1)
+        refused = self.entries("trust.refused")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(self.vk("audit", "--event", "trust"), 0)
+        self.assertIn("trust.refused", self.output)
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="y"):
+            self.assertEqual(self.vk("trust"), 0)
+        approved = self.entries("trust.approved")[0]
+        self.assertEqual(approved["text"], "[sandbox]\ncpus = 2\n")
+        self.assertIsNone(approved["approved_sha256"])
+
+    def test_allow_and_git_changes_are_logged(self):
+        self.write_config("[network]\nallow = []\n")
+        self.assertEqual(self.vk("allow", "api.stripe.com"), 0)
+        self.assertEqual(self.entries("allow.added")[0]["host"], "api.stripe.com")
+        hooks = self.project / ".git" / "hooks"
+        hooks.mkdir(parents=True)
+        with mock.patch("vankila.smol.Smol.interactive",
+                        side_effect=lambda *a: (hooks / "pre-commit").write_text("evil") and 0):
+            self.vk("true")
+        self.assertEqual(self.entries("git.changed")[0]["paths"], [".git/hooks/pre-commit"])
+
+    def test_log_is_rotated_and_still_read_in_order(self):
+        project = config.load_project(self.project, read_project_file=False)
+        with mock.patch.object(audit, "MAX_LOG_BYTES", 200):
+            for index in range(20):
+                audit.record(project, "test", index=index)
+        indexes = [e["index"] for e in audit.read_entries(project)]
+        self.assertEqual(indexes, sorted(indexes))
+        self.assertEqual(indexes[-1], 19)
+        self.assertLessEqual(len(list(audit.audit_dir().glob("*.jsonl*"))), audit.LOGS_KEPT)
+
+    def test_a_failing_log_does_not_stop_the_session(self):
+        with mock.patch.object(audit, "_locked", side_effect=PermissionError("denied")), \
+             mock.patch.object(audit, "_warned", False):
+            self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(self.output.count("Could not write the audit log"), 1)
+
+
 class Confinement(Env):
     def probe(self, code, read_only=(), read_write=()):
         spec = {"read_only": ["/usr", "/lib", "/lib64", "/etc", *read_only], "read_write": list(read_write)}

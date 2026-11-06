@@ -34,12 +34,14 @@ else the current directory. It is mounted at `/workspace/<name>`.
 | `projects/<machine>/pi/` | The guest's `~/.pi` |
 | `projects/<machine>/snapshots/` | Project copies, when `sandbox.snapshot` is on |
 | `trust/<machine>.toml` | The approved copy of the project's `vankila.toml` |
+| `audit/<machine>.jsonl` | The security event log, mode 0600, rotated at 16 MiB into `.1` to `.4`. See [Audit log](../SANDBOX.md#audit-log) |
 
 `<machine>` is `vk-<name>-<hash>`, where the hash comes from the project's absolute path. Moving or
 renaming a project therefore gives it a new sandbox and new state, and its `vankila.toml` needs approving
 again. `vk status` prints the machine name.
 
-`vk rm` keeps this state. `vk rm --state` deletes `projects/<machine>/`, but not the approval.
+`vk rm` keeps this state. `vk rm --state` deletes `projects/<machine>/`, but not the approval or the
+audit log.
 
 ### Data (`$XDG_DATA_HOME/vankila`, default `~/.local/share/vankila`)
 

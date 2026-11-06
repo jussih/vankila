@@ -66,6 +66,7 @@ the pin does and doesn't prove.
 | `vk cargo test`, `vk <anything>` | Run any command in the sandbox |
 | `vk status` | State, allow list and credentials |
 | `vk blocked` | What the sandbox tried to reach and couldn't |
+| `vk audit` | The security event log, for looking back at what happened ([details](SANDBOX.md#audit-log)) |
 | `vk allow api.stripe.com` | Allow a host for this project |
 | `vk auth [name]` | Show or store credentials |
 | `vk trust` | Review and approve a changed `vankila.toml` |
@@ -195,6 +196,7 @@ $ uv run vk selftest                      # real VMs; needs KVM
 | `src/vankila/trust.py` | Approval of `vankila.toml` |
 | `src/vankila/secrets.py` | Credential lookup and binding |
 | `src/vankila/sandbox.py` | Lifecycle, sessions, drift handling |
+| `src/vankila/audit.py` | The host-side security event log |
 | `src/vankila/seed.py`, `assets/apply_harness.py` | Registry and harness config; the guest side of it |
 | `src/vankila/confine.py` | Landlock confinement of the VM process |
 | `src/vankila/image.py`, `assets/provision.sh` | The golden image |

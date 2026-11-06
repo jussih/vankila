@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, image, sandbox, trust
+from . import __version__, audit, image, sandbox, trust
 from .config import (
     PROJECT_FILE,
     Project,
@@ -45,6 +46,7 @@ allow list, and secrets that never enter the VM.
   vk status              this sandbox's state, allow list and credentials
   vk allow <host>        allow a host for this project
   vk blocked             what the sandbox tried to reach and couldn't
+  vk audit               the security event log, for looking back at a session
 
 {bold("Manage")}
   vk ls                  all sandboxes
@@ -58,8 +60,9 @@ No config is needed. Options: -y/--yes skips prompts, -C DIR picks the project.
 
 def _project_for(command: str, directory: str | None) -> Project:
     cwd = Path(directory).resolve() if directory else Path.cwd().resolve()
-    if command in ("trust", "init", "selftest"):
+    if command in ("trust", "init", "selftest", "audit"):
         # These must work while vankila.toml is unapproved, or even unparseable.
+        # `audit` most of all: a tampered file is when you want the log.
         return load_project(cwd, read_project_file=False)
     return trust.load_approved(cwd)
 
@@ -136,7 +139,9 @@ def cmd_auth(project: Project, argv: list[str], assume_yes: bool) -> int:
     if not args.name:
         return _auth_table(project)
     if args.rm:
-        ok(f"Forgot {args.name}") if delete_secret(args.name) else info(f"{args.name} wasn't stored")
+        removed = delete_secret(args.name)
+        audit.record(project, "auth.removed", name=args.name, was_stored=removed)
+        ok(f"Forgot {args.name}") if removed else info(f"{args.name} wasn't stored")
         return 0
     known = {provider.name for provider in BUILTIN} | set(project.config["credentials"])
     if args.name not in known:
@@ -147,6 +152,7 @@ def cmd_auth(project: Project, argv: list[str], assume_yes: bool) -> int:
     if not value:
         raise Fail("no value given")
     save_secret(args.name, value)
+    audit.record(project, "auth.stored", name=args.name)
     ok(f"Stored {args.name} on the host. Sandboxes only ever get a placeholder.")
     smol_path = find_binary()
     if smol_path:
@@ -233,6 +239,7 @@ def cmd_allow(project: Project, argv: list[str], assume_yes: bool) -> int:
         project.allowed_hosts()
         write_project_file(project.root, text)
         trust.record(project, text)
+        audit.record(project, "allow.added", host=host, sha256=audit.text_digest(text))
         ok(f"Allowed {host} in {PROJECT_FILE}")
     binary = find_binary()
     if binary:
@@ -245,7 +252,7 @@ def cmd_allow(project: Project, argv: list[str], assume_yes: bool) -> int:
 
 def cmd_blocked(project: Project, argv: list[str], assume_yes: bool) -> int:
     smol = Smol()
-    events = smol.denials(project.machine)
+    events = audit.collect_denials(smol, project)
     if not events:
         ok("Nothing blocked")
         return 0
@@ -253,6 +260,37 @@ def cmd_blocked(project: Project, argv: list[str], assume_yes: bool) -> int:
         when = str(event.get("timestamp", ""))[:19].replace("T", " ")
         # Destinations come from guest traffic, so they aren't safe to print raw.
         say(f"  {dim(clean(when))}  {clean(str(event.get('operation', '?'))):<8} {clean(str(event.get('dest', '?')))}")
+    return 0
+
+
+def cmd_audit(project: Project, argv: list[str], assume_yes: bool) -> int:
+    parser = argparse.ArgumentParser(prog="vk audit")
+    parser.add_argument("-n", type=int, default=50, help="show the last N events (0 for all)")
+    parser.add_argument("--json", action="store_true", help="print raw JSON lines")
+    parser.add_argument("--path", action="store_true", help="print where the log is")
+    parser.add_argument("--event", help="only events whose name starts with this, e.g. egress")
+    args = parser.parse_args(argv)
+    if args.path:
+        print(audit.log_path(project))
+        return 0
+    entries = audit.read_entries(project)
+    if args.event:
+        entries = [e for e in entries if str(e.get("event", "")).startswith(args.event)]
+    if args.n:
+        entries = entries[-args.n:]
+    if not entries:
+        info(f"No audit events yet. The log is {audit.log_path(project)}")
+        return 0
+    common = {"ts", "event", "session", "pid", "machine", "root"}
+    for entry in entries:
+        if args.json:
+            print(json.dumps(entry))
+            continue
+        when = str(entry.get("ts", ""))[:23].replace("T", " ")
+        detail = {k: v for k, v in entry.items() if k not in common and k != "text"}
+        # Fields can come from guest traffic, so they aren't safe to print raw.
+        say(f"  {dim(clean(when))} {dim(clean(str(entry.get('session', ''))))} "
+            f"{clean(str(entry.get('event', '?'))):<22} {clean(json.dumps(detail))}")
     return 0
 
 
@@ -269,7 +307,10 @@ def cmd_ls(project: Project, argv: list[str], assume_yes: bool) -> int:
 
 
 def cmd_stop(project: Project, argv: list[str], assume_yes: bool) -> int:
-    Smol().stop(project.machine)
+    smol = Smol()
+    audit.collect_denials(smol, project)
+    smol.stop(project.machine)
+    audit.record(project, "vm.stop", reason="vk stop")
     ok("Stopped")
     return 0
 
@@ -279,8 +320,10 @@ def cmd_rm(project: Project, argv: list[str], assume_yes: bool) -> int:
     parser.add_argument("--state", action="store_true", help="also delete harness sessions and config")
     args = parser.parse_args(argv)
     smol = Smol()
+    audit.collect_denials(smol, project)
     smol.stop(project.machine)
     smol.delete(project.machine)
+    audit.record(project, "vm.delete", reason="vk rm", state_removed=args.state)
     if args.state:
         shutil.rmtree(project.state_dir, ignore_errors=True)
     ok("Removed the sandbox" + (" and its harness state" if args.state else ". Your project is untouched."))
@@ -345,6 +388,7 @@ COMMANDS = {
     "status": cmd_status,
     "allow": cmd_allow,
     "blocked": cmd_blocked,
+    "audit": cmd_audit,
     "ls": cmd_ls,
     "stop": cmd_stop,
     "rm": cmd_rm,

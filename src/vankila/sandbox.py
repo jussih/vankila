@@ -13,7 +13,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import image, seed
+from . import __version__, audit, image, seed
 from .config import Project, check_mountable
 from .secrets import Binding, missing_credentials, resolve_bindings
 from .config import HOST_RE
@@ -157,7 +157,8 @@ def _start(smol: Smol, project: Project, bindings: list[Binding]) -> None:
     if project.config["sandbox"]["ssh_agent"] and not os.environ.get("SSH_AUTH_SOCK"):
         raise Fail("sandbox.ssh_agent is on but SSH_AUTH_SOCK is not set", "start an ssh-agent")
     read_write, read_only = _vmm_paths(project)
-    smol.start(project.machine, _start_env(bindings), read_write, read_only)
+    confinement = smol.start(project.machine, _start_env(bindings), read_write, read_only)
+    audit.record(project, "vm.start", confinement=confinement, read_write=read_write, read_only=read_only)
     root_exec = ("machine", "exec", "--name", project.machine, "--user", "root")
     smol.run(*root_exec, "-i", "--", "tar", "-xf", "-", "-C", "/", "--no-same-owner",
              stdin=seed.guest_tar(project))
@@ -188,6 +189,7 @@ def _run_setup(smol: Smol, project: Project) -> None:
         smol.binary, "machine", "exec", "--name", project.machine, "--stream", "--user", "agent",
         "--workdir", project.guest_root, "--", "bash", "-c", seed.setup_script(project),
     ])
+    audit.record(project, "setup.run", commands=project.config["sandbox"]["setup"], exit_code=code)
     if code != 0:
         raise Fail(f"sandbox.setup failed (exit {code})", "fix it, then run `vk rm` and retry")
     smol.run("machine", "exec", "--name", project.machine, "--user", "root", "--",
@@ -204,6 +206,7 @@ def _sync_allowlist(smol: Smol, project: Project, status: dict) -> None:
     for host in wanted:
         args += ["--allow-host-pattern", host]
     proc = smol.run(*args, check=False)
+    audit.record(project, "allowlist.update", before=current, after=wanted, applied=proc.returncode == 0)
     if proc.returncode != 0:
         warn(f"Could not update the allow list live. It applies after: {bold('vk stop')}")
 
@@ -219,16 +222,19 @@ def _save_desired(project: Project, desired: dict) -> None:
         json.dump(desired, handle)
 
 
-def _show_state_changes(project: Project, desired: dict) -> None:
+def _show_state_changes(project: Project, desired: dict) -> dict:
     """Say what changed. A new mount or credential shouldn't hide behind a generic prompt."""
     try:
         before = json.loads(_desired_path(project).read_text())
     except (OSError, ValueError):
-        return
+        return {}
+    changes = {}
     for key in sorted(before.keys() | desired.keys()):
         if before.get(key) != desired.get(key):
+            changes[key] = {"before": before.get(key), "after": desired.get(key)}
             old, new = json.dumps(before.get(key)), json.dumps(desired.get(key))
             info(f"{key}: {clean(old)} -> {clean(new)}")
+    return changes
 
 
 def _report_github_binding(project: Project, bindings: list[Binding], fresh: bool) -> None:
@@ -250,7 +256,8 @@ def ensure_running(smol: Smol, project: Project, assume_yes: bool = False) -> li
         info(dim(f"The image is {age} days old. `vk build --refresh` updates the tools."))
 
     bindings = resolve_bindings(project)
-    for name in missing_credentials(project, bindings):
+    missing = missing_credentials(project, bindings)
+    for name in missing:
         warn(f"Credential {name!r} has no value, so it is not bound. Set it: vk auth {name}")
     # Only the mount roots. Everything inside them belongs to the guest.
     for directory in (project.state_dir / "claude", project.state_dir / "pi"):
@@ -258,16 +265,36 @@ def ensure_running(smol: Smol, project: Project, assume_yes: bool = False) -> li
 
     desired = desired_state(project, bindings)
     wanted_hash = state_hash(desired)
+    # What this session runs with. Credential names, hosts and sources, never values.
+    audit.record(
+        project, "sandbox.config",
+        state_hash=wanted_hash,
+        allowed_hosts=project.allowed_hosts(),
+        allow_private=project.config["network"]["allow_private"],
+        mounts=desired["mounts"],
+        ports=desired["ports"],
+        ssh_agent=desired["ssh_agent"],
+        image=desired["image"],
+        credentials=[{"name": b.name, "env": b.env, "hosts": list(b.hosts), "source": b.source}
+                     for b in bindings],
+        missing_credentials=missing,
+    )
     status = smol.status(project.machine)
     if status and status.get("labels", {}).get("vankila.state") != wanted_hash:
         running = status.get("state") == "running"
-        _show_state_changes(project, desired)
+        changes = _show_state_changes(project, desired)
         question = "Config changed, so the sandbox must be recreated"
         question += " (open sessions will close)." if running else "."
         question += " Your project and harness sessions are kept. Continue?"
-        if assume_yes or (sys.stdin.isatty() and confirm(question)):
+        recreate = assume_yes or (sys.stdin.isatty() and confirm(question))
+        audit.record(project, "vm.drift", changes=changes, was_running=running, recreated=bool(recreate),
+                     old_state_hash=status.get("labels", {}).get("vankila.state"))
+        if recreate:
+            # The machine's egress events go with it.
+            audit.collect_denials(smol, project)
             smol.stop(project.machine)
             smol.delete(project.machine)
+            audit.record(project, "vm.delete", reason="config changed")
             status = None
         else:
             warn("Keeping the existing sandbox, which doesn't match your config. `vk rm` resets it.")
@@ -276,6 +303,7 @@ def ensure_running(smol: Smol, project: Project, assume_yes: bool = False) -> li
     if fresh:
         with Spinner("Creating the sandbox"):
             smol.run(*create_args(project, bindings, wanted_hash))
+        audit.record(project, "vm.create", state_hash=wanted_hash)
         status = smol.status(project.machine) or {}
         _save_desired(project, desired)
 
@@ -302,9 +330,11 @@ SNAPSHOTS_KEPT = 3
 class Session:
     """Keeps the VM up while any session holds the lock, and stops it after the last."""
 
-    def __init__(self, smol: Smol, project: Project):
+    def __init__(self, smol: Smol, project: Project, command: list[str] | None = None):
         self.smol = smol
         self.project = project
+        self.command = command or []
+        self.exit_code: int | None = None
         self.started = datetime.now(timezone.utc)
         project.state_dir.mkdir(parents=True, exist_ok=True)
         self.lock = open(project.state_dir / "session.lock", "w")
@@ -316,12 +346,21 @@ class Session:
         fcntl.flock(self.lock, fcntl.LOCK_SH)
         fcntl.flock(self.startup_lock, fcntl.LOCK_EX)
         running = self.smol.is_running(self.project.machine)
+        audit.record(
+            self.project, "session.start",
+            command=self.command, cwd=str(self.project.cwd), workdir=self.project.workdir,
+            uid=os.getuid(), tty=sys.stdin.isatty() and sys.stdout.isatty(),
+            vm_running=running, smolvm=self.smol.binary, vankila=__version__,
+        )
         self.git_before = git_fingerprint(self.project.root)
         if running:
             # The guest may have been running unwatched, as with keep_running.
+            audit.collect_denials(self.smol, self.project)
             saved = _load_git_baseline(self.project)
             if saved is not None:
-                report_git_changes(self.project.root, saved)
+                changed = report_git_changes(self.project.root, saved)
+                if changed:
+                    audit.record(self.project, "git.changed", paths=changed, while_unattended=True)
         elif self.project.config["sandbox"]["snapshot"]:
             snapshot_project(self.project)
         return self
@@ -330,19 +369,30 @@ class Session:
         """Startup is done: let the next session start."""
         fcntl.flock(self.startup_lock, fcntl.LOCK_UN)
 
-    def __exit__(self, *exc) -> None:
+    def __exit__(self, exc_type, exc, tb) -> None:
         self.startup_lock.close()
         report_denials(self.smol, self.project, self.started)
-        report_git_changes(self.project.root, self.git_before)
+        changed = report_git_changes(self.project.root, self.git_before)
+        if changed:
+            audit.record(self.project, "git.changed", paths=changed)
         _save_git_baseline(self.project, git_fingerprint(self.project.root))
-        report_low_disk(self.project.root)
+        free = report_low_disk(self.project.root)
+        if free is not None:
+            audit.record(self.project, "disk.low", path=str(self.project.root), free_bytes=free)
+        ending = {"exit_code": self.exit_code,
+                  "duration_s": round((datetime.now(timezone.utc) - self.started).total_seconds(), 3)}
+        if exc_type is not None:
+            ending["error"] = f"{exc_type.__name__}: {exc}"
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            audit.record(self.project, "session.end", **ending, vm_stopped=False)
             self.lock.close()
             return
-        if not self.project.config["sandbox"]["keep_running"]:
+        stop = not self.project.config["sandbox"]["keep_running"]
+        if stop:
             self.smol.stop(self.project.machine)
+        audit.record(self.project, "session.end", **ending, vm_stopped=stop)
         self.lock.close()
 
 
@@ -357,22 +407,26 @@ def snapshot_project(project: Project) -> None:
                           capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         shutil.rmtree(staging, ignore_errors=True)
+        audit.record(project, "snapshot.failed", error=proc.stderr.strip())
         warn(f"Could not snapshot the project: {clean(proc.stderr.strip())}")
         return
     staging.rename(snapshots / name)
+    audit.record(project, "snapshot", path=str(snapshots / name))
     info(dim(f"Snapshot of the project: {snapshots / name}"))
     for old in sorted(path for path in snapshots.iterdir() if not path.name.startswith("."))[:-SNAPSHOTS_KEPT]:
         shutil.rmtree(old, ignore_errors=True)
 
 
-def report_low_disk(root: Path) -> None:
-    """Mounts have no quota, so the guest can fill the host's disk."""
+def report_low_disk(root: Path) -> int | None:
+    """Mounts have no quota, so the guest can fill the host's disk. Returns the free bytes if low."""
     try:
         free = shutil.disk_usage(root).free
     except OSError:
-        return
+        return None
     if free < LOW_DISK_BYTES:
         warn(f"Only {free / 1024 ** 3:.1f} GiB left on the disk holding {root}.")
+        return free
+    return None
 
 
 def exec_args(project: Project, command: list[str], tty: bool) -> list[str]:
@@ -403,15 +457,16 @@ def _git_identity(root: Path) -> list[str]:
 
 
 def run_in_sandbox(smol: Smol, project: Project, command: list[str], assume_yes: bool = False) -> int:
-    with Session(smol, project) as session:
+    with Session(smol, project, command) as session:
         ensure_running(smol, project, assume_yes)
         session.attach()
         tty = sys.stdin.isatty() and sys.stdout.isatty()
-        return smol.interactive(*exec_args(project, command, tty))
+        session.exit_code = smol.interactive(*exec_args(project, command, tty))
+        return session.exit_code
 
 
 def report_denials(smol: Smol, project: Project, since: datetime) -> None:
-    events = [event for event in smol.denials(project.machine) if _after(event, since)]
+    events = [event for event in audit.collect_denials(smol, project) if _after(event, since)]
     destinations = sorted({str(event.get("dest", "?")) for event in events})
     if not destinations:
         return
@@ -549,9 +604,10 @@ def _save_git_baseline(project: Project, prints: dict[str, str]) -> None:
     _git_baseline_path(project).write_text(json.dumps(prints))
 
 
-def report_git_changes(root: Path, before: dict[str, str]) -> None:
+def report_git_changes(root: Path, before: dict[str, str]) -> list[str]:
     after = git_fingerprint(root)
     changed = sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
     if changed:
         warn(f"The sandbox changed {clean(', '.join(changed))}.")
         info(dim("These run on your host the next time you use git here. Review them first."))
+    return changed
