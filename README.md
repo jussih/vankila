@@ -79,7 +79,7 @@ stops when the last one exits, and tells you if anything was blocked along the w
 ## What's in the sandbox
 
 - **Tools:** Node, npm, corepack, uv, Rust (with clippy and rustfmt), jq, gh, git, ripgrep, fd,
-  build-essential, Claude Code, pi.
+  build-essential, CMake, Claude Code, pi.
 - **Egress:** an allow list that stops accidental traffic, but not a determined guest (see
   [Known weaknesses](SANDBOX.md#known-weaknesses)). Private ranges and cloud metadata are always blocked.
 - **Registries:** a 14-day cooldown for npm, pnpm, yarn, bun, uv and pip, and install scripts off for

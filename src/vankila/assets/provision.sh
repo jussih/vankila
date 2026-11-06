@@ -14,7 +14,7 @@ esac
 step "Installing system packages"
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  bash-completion build-essential ca-certificates curl fd-find file git jq less \
+  bash-completion build-essential ca-certificates cmake curl fd-find file git jq less \
   libssl-dev openssh-client pkg-config procps python3 ripgrep sudo tar unzip vim-tiny \
   wget xz-utils zip ${VK_APT:-} >/dev/null
 
