@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -973,6 +974,31 @@ class Rendering(unittest.TestCase):
             self.assertIn("crates", data["network"]["presets"])
             self.assertNotIn("npm", data["network"]["presets"])
             self.assertEqual(data["sandbox"]["memory"], 4096)
+
+    def test_template_commented_options_are_valid_when_uncommented(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = config.render_template(Path(tmp))
+            option = re.compile(r"^# (\[[a-z.]+\]|[a-z_]+ = .*)$", flags=re.M)
+            self.assertGreater(len(option.findall(text)), 15)
+            uncommented = option.sub(r"\1", text)
+            data = config.parse_config(uncommented, Path(tmp) / "vankila.toml")
+            for key in ("allow_private",):
+                self.assertIn(key, data["network"])
+            for key in ("mounts", "env", "overlay", "storage", "ssh_agent", "keep_running", "snapshot"):
+                self.assertIn(key, data["sandbox"])
+            self.assertEqual(set(data["tools"]), set(config.DEFAULTS["tools"]))
+            self.assertEqual(set(data["auth"]), set(config.DEFAULTS["auth"]))
+            self.assertIn("skip_permissions", data["harness"]["claude"])
+            self.assertIn("command", data["credentials"]["stripe"])
+            # As written, the commented options change nothing.
+            self.assertNotIn("tools", config.parse_config(text, Path(tmp) / "vankila.toml"))
+
+    def test_allow_edits_the_template_allow_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = config.add_allowed_host(config.render_template(Path(tmp)), "api.stripe.com")
+            data = config.parse_config(text, Path(tmp) / "vankila.toml")
+            self.assertEqual(data["network"]["allow"], ["api.stripe.com"])
+            self.assertNotIn("allow_private", data["network"])
 
     def test_provision_script_is_valid_bash(self):
         script = ROOT / "src" / "vankila" / "assets" / "provision.sh"

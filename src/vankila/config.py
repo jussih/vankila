@@ -282,26 +282,52 @@ def render_template(root: Path) -> str:
     presets = ", ".join(f'"{preset}"' for preset in detect_presets(root))
     return f"""\
 # vankila sandbox config. Delete anything you don't need: defaults apply.
+# Commented lines are more options, with example values: uncomment one to use it.
+# Any change needs approving: vk asks on the next run, or run `vk trust`.
 
 [network]
 # Everything else is blocked. Available presets: {", ".join(sorted(PRESETS))}.
 presets = [{presets}]
 allow = []                     # e.g. "api.stripe.com", "*.example.com"
+# allow_private = ["10.20.0.0/16"]  # private ranges, e.g. an internal registry
 
 [sandbox]
 cpus = 4
 memory = 4096                  # MiB; a cap, only touched memory is used
 ports = []                     # e.g. "3000" or "8080:80"
 setup = []                     # run once, as the agent user, on a new sandbox
+# mounts = ["../shared-lib:/workspace/shared-lib:ro"]  # HOST:GUEST, :ro for read-only
+# env = {{ RUST_BACKTRACE = "1" }}  # visible to the guest, so not for secrets
+# overlay = 20                 # GiB for installed packages and caches
+# storage = 20                 # GiB for image layers and container data
+# ssh_agent = true             # forward the host agent: keys stay out, signing is allowed
+# keep_running = true          # leave the VM up after the last session exits
+# snapshot = true              # copy the project before each VM start, keeping 3
 
 [registries]
 cooldown_days = 14             # npm, pnpm, yarn, bun, uv, pip. Cargo has no equivalent yet.
 ignore_scripts = true          # npm-family install scripts
 
+# The image. Projects with the same values share one; a change builds a new one.
+# [tools]
+# base = "debian:trixie-slim"
+# node = "24"
+# rust = "stable"
+# apt = ["postgresql-client"]  # extra Debian packages
+
+# [auth]
+# claude = "api-key"           # prefer ANTHROPIC_API_KEY over the subscription token
+# github = "gh"                # also use $GH_TOKEN and `gh auth token`, not only `vk auth github`
+
+# [harness.claude]
+# skip_permissions = false     # don't pass --dangerously-skip-permissions
+# settings = {{}}                # merged into ~/.claude/settings.json in the guest
+
 # A secret the sandbox can use but never see:
 # [credentials.stripe]
 # env = "STRIPE_API_KEY"       # the sandbox gets a placeholder in this variable
 # hosts = ["api.stripe.com"]   # the real value is only ever sent here
+# command = "pass show stripe" # optional: a host command that prints the value
 """
 
 

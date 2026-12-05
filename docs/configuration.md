@@ -153,7 +153,8 @@ installed by hand in the VM doesn't, and `sandbox.setup` runs again.
 ## `vankila.toml` options
 
 Every section is optional, and `config.toml` accepts the same options. `vk init` writes a starter file,
-with network presets detected from your project.
+with network presets detected from your project and the most common other options as commented-out
+examples, ready to uncomment.
 
 ### `[network]`
 
