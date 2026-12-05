@@ -52,6 +52,14 @@ def red(text: str) -> str:
     return _color("31", text)
 
 
+def human_size(size: float) -> str:
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024:
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TiB"
+
+
 def say(text: str = "") -> None:
     print(text, file=sys.stderr)
 

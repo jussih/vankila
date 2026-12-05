@@ -51,6 +51,9 @@ audit log.
 | `images/<hash>.log` | The log of the image build |
 | `smolvm/` | The smolvm copy that `vk` downloads, if you accept its offer |
 
+`vk du` shows how much of this each image and sandbox takes: the images, each sandbox's VM disk (kept by
+smolvm) and its `projects/<machine>/` state, and the total.
+
 ## Harness config
 
 To give every sandbox your `CLAUDE.md`, `AGENTS.md`, skills and so on, put them in the global overlay.

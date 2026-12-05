@@ -849,6 +849,43 @@ class SmolvmInstall(Env):
         urlopen.assert_not_called()
 
 
+class DiskUsage(Env):
+    def stale_image(self, name="deadbeef0000"):
+        stale = Path(os.environ["XDG_DATA_HOME"]) / "vankila" / "images" / name
+        stale.mkdir(parents=True)
+        (stale / "base.smolmachine").write_bytes(b"x" * 4096)
+        (stale.parent / f"{name}.log").write_text("log")
+        return stale
+
+    def test_du_lists_images_sandboxes_and_total(self):
+        self.assertEqual(self.vk("true"), 0)
+        self.stale_image()
+        self.assertEqual(self.vk("du"), 0)
+        self.assertIn("deadbeef0000", self.output)
+        self.assertIn("unused", self.output)
+        self.assertIn(f"used by {self.project}", self.output)
+        self.assertIn("disk", self.output)
+        self.assertIn("Total", self.output)
+        self.assertIn("vk prune frees 4.0 KiB", self.output)
+
+    def test_du_reports_state_left_by_a_removed_sandbox(self):
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(self.vk("rm"), 0)
+        self.assertEqual(self.vk("du"), 0)
+        self.assertIn("removed", self.output)
+        self.assertIn(str(self.project), self.output)
+
+    def test_du_needs_no_approval(self):
+        (self.project / "vankila.toml").write_text("[network]\nallow = []\n")
+        self.assertEqual(self.vk("du"), 0)
+        self.assertIn("none built", self.output)
+
+    def test_usage_with_no_data_dir_answer_is_not_the_cwd(self):
+        fake = mock.Mock(returncode=0, stdout=b"\n")
+        with mock.patch.object(smol.Smol, "run", return_value=fake):
+            self.assertIsNone(smol.Smol("x").disk_usage("vk-demo"))
+
+
 class Rendering(unittest.TestCase):
     def test_cooldown_units_are_right_for_each_tool(self):
         files = seed.registry_files({"cooldown_days": 14, "ignore_scripts": True})

@@ -133,6 +133,20 @@ def check_kvm() -> None:
         raise Fail("no access to /dev/kvm", "add yourself to the group: sudo usermod -aG kvm $USER")
 
 
+def tree_size(path: Path) -> tuple[int, int]:
+    """(allocated, apparent) bytes under `path`. Disks are sparse, so the two differ."""
+    allocated = apparent = 0
+    for root, _dirs, files in os.walk(path):
+        for entry in files:
+            try:
+                st = os.lstat(os.path.join(root, entry))
+            except OSError:
+                continue
+            allocated += st.st_blocks * 512
+            apparent += st.st_size
+    return allocated, apparent
+
+
 class Smol:
     def __init__(self, binary: str | None = None):
         self.binary = binary or require_binary()
@@ -192,19 +206,12 @@ class Smol:
     def disk_usage(self, name: str) -> tuple[int, int] | None:
         """(allocated, apparent) bytes of the machine's host-side data. Disks are sparse."""
         proc = self.run("machine", "data-dir", "--name", name, check=False)
-        path = Path(proc.stdout.decode().strip())
-        if proc.returncode != 0 or not path.is_dir():
+        out = proc.stdout.decode().strip()
+        # An empty answer would be Path("."), the current directory.
+        if proc.returncode != 0 or not out or not Path(out).is_dir():
             return None
-        allocated = apparent = 0
-        for root, _dirs, files in os.walk(path):
-            for entry in files:
-                try:
-                    st = os.lstat(os.path.join(root, entry))
-                except OSError:
-                    continue
-                allocated += st.st_blocks * 512
-                apparent += st.st_size
-        return allocated, apparent
+        path = Path(out)
+        return tree_size(path)
 
     def memory_used(self, name: str, pid: int | None) -> int | None:
         """Bytes of host memory the running machine holds, or None if it can't be read."""

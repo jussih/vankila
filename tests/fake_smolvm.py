@@ -54,6 +54,14 @@ elif argv[0] == "machine":
         sys.exit(0)
     elif verb == "ls":
         print(json.dumps(list(machines.values())))
+    elif verb == "data-dir":
+        if name not in machines:
+            save()
+            sys.exit(1)
+        data = state_path.parent / "machines" / name
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "disk.img").write_bytes(b"x" * 8192)
+        print(data)
     elif verb == "egress-events":
         print(json.dumps(state.get("denials", [])))
     elif verb == "exec":

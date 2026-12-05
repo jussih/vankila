@@ -72,6 +72,7 @@ the pin does and doesn't prove.
 | `vk trust` | Review and approve a changed `vankila.toml` |
 | `vk ls`, `vk stop`, `vk rm [--state]` | Manage sandboxes |
 | `vk build --refresh` | Rebuild the image with the latest tools |
+| `vk du` | Disk used by images, sandbox disks and harness state, with the total |
 
 Each project (nearest `vankila.toml`, else git root) gets its own VM, mounted at
 `/workspace/<name>`. Your working directory carries over. Open as many sessions as you like: the VM

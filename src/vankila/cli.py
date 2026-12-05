@@ -11,7 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import __version__, audit, image, sandbox, trust
+from . import __version__, audit, image, sandbox, trust, usage
 from .config import (
     PROJECT_FILE,
     Project,
@@ -23,7 +23,7 @@ from .config import (
 )
 from .secrets import BUILTIN, delete_secret, resolve_bindings, save_secret
 from .smol import SMOLVM_VERSION, Smol, check_kvm, find_binary
-from .ui import Fail, bold, clean, dim, green, info, ok, red, say, warn, yellow
+from .ui import Fail, bold, clean, dim, green, human_size, info, ok, red, say, warn, yellow
 
 HELP = f"""\
 {bold("vk")} runs coding agents in micro-VMs, with your project mounted, egress filtered by an
@@ -50,6 +50,7 @@ allow list, and secrets that never enter the VM.
 
 {bold("Manage")}
   vk ls                  all sandboxes
+  vk du                  disk used by images, sandboxes and their state
   vk stop                stop this sandbox (it restarts in about a second)
   vk rm [--state]        delete this sandbox; --state also drops harness sessions
   vk build [--refresh]   build the image; --refresh updates all tools
@@ -60,9 +61,10 @@ No config is needed. Options: -y/--yes skips prompts, -C DIR picks the project.
 
 def _project_for(command: str, directory: str | None) -> Project:
     cwd = Path(directory).resolve() if directory else Path.cwd().resolve()
-    if command in ("trust", "init", "selftest", "audit"):
+    if command in ("trust", "init", "selftest", "audit", "du", "prune"):
         # These must work while vankila.toml is unapproved, or even unparseable.
         # `audit` most of all: a tampered file is when you want the log.
+        # `du` and `prune` look at every sandbox, not this project.
         return load_project(cwd, read_project_file=False)
     return trust.load_approved(cwd)
 
@@ -181,14 +183,6 @@ def _auth_table(project: Project) -> int:
     return 0
 
 
-def _human(size: float) -> str:
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if size < 1024:
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} TiB"
-
-
 def cmd_status(project: Project, argv: list[str], assume_yes: bool) -> int:
     say(f"{bold(project.slug)}  {dim(str(project.root))}")
     state = "not created"
@@ -207,12 +201,12 @@ def cmd_status(project: Project, argv: list[str], assume_yes: bool) -> int:
     if smol and status and state == "running":
         used = smol.memory_used(project.machine, status.get("pid"))
         if used is not None:
-            size += f" ({_human(used)} in use)"
+            size += f" ({human_size(used)} in use)"
     say(f"  size      {size}")
     if smol and status:
         usage = smol.disk_usage(project.machine)
         if usage:
-            say(f"  disk      {_human(usage[0])} on host {dim(f'({_human(usage[1])} provisioned)')}")
+            say(f"  disk      {human_size(usage[0])} on host {dim(f'({human_size(usage[1])} provisioned)')}")
     registries = project.config["registries"]
     say(f"  cooldown  {registries['cooldown_days']} days (not cargo: unsupported upstream)")
     say(bold("Egress allow list") + dim("  (limits accidents, not a determined guest: see the README)"))
@@ -306,6 +300,58 @@ def cmd_ls(project: Project, argv: list[str], assume_yes: bool) -> int:
     return 0
 
 
+def _default_image(project: Project) -> str:
+    """The image a project with no [tools] of its own uses. Pruning it would mean a rebuild."""
+    return image.image_hash(project.config["tools"])
+
+
+def cmd_du(project: Project, argv: list[str], assume_yes: bool) -> int:
+    argparse.ArgumentParser(prog="vk du", description="disk used by images and sandboxes").parse_args(argv)
+    binary = find_binary()
+    found = usage.collect(Smol(binary) if binary else None)
+    default = _default_image(project)
+    freeable = usage.prunable(found, {default})
+
+    images_total = sum(i.size for i in found.images)
+    say(f"{bold('Images')}  {human_size(images_total)}  {dim(str(usage.images_dir()))}")
+    if not found.images:
+        say(f"  {dim('none built')}")
+    for img in found.images:
+        if img.users:
+            who = clean(img.users[0]) + (f" and {len(img.users) - 1} more" if len(img.users) > 1 else "")
+            note = f"used by {who}"
+        elif img.hash == default:
+            note = dim("default image, kept by vk prune")
+        else:
+            note = yellow("unused")
+        say(f"  {img.hash}  {human_size(img.size):>10}  {note}")
+
+    vm_total = sum(s.disk for s in found.sandboxes)
+    state_total = sum(s.state_size for s in found.sandboxes)
+    say(f"{bold('Sandboxes')}  {human_size(vm_total)} disks, {human_size(state_total)} state"
+        f"  {dim(str(usage.projects_dir()))}")
+    if not found.sandboxes:
+        say(f"  {dim('none')}")
+    if found.sandboxes:
+        say(dim(f"  {'':<9} {'disk':>10} {'state':>10}"))
+    for box in found.sandboxes:
+        color = green if box.state == "running" else dim
+        disk = human_size(box.disk) if box.state not in ("removed", "unknown") else "-"
+        say(f"  {color(f'{box.state:<9}')} {disk:>10} {human_size(box.state_size):>10}  {clean(box.root)}")
+    if not found.smolvm_available:
+        say(f"  {dim('smolvm is not installed, so VM disks are not counted')}")
+    if found.other:
+        say(f"{bold('Other')}  {human_size(found.other)}  {dim('build logs and leftovers')}")
+
+    line = f"{bold('Total')}  {human_size(found.total)}"
+    if freeable:
+        line += f"  {dim('·')} vk prune frees {human_size(sum(i.size for i in freeable))}"
+    say(line)
+    if any(box.state == "removed" for box in found.sandboxes):
+        say(dim("  State of removed sandboxes holds harness sessions. To drop it: vk -C <dir> rm --state"))
+    return 0
+
+
 def cmd_stop(project: Project, argv: list[str], assume_yes: bool) -> int:
     smol = Smol()
     audit.collect_denials(smol, project)
@@ -390,6 +436,7 @@ COMMANDS = {
     "blocked": cmd_blocked,
     "audit": cmd_audit,
     "ls": cmd_ls,
+    "du": cmd_du,
     "stop": cmd_stop,
     "rm": cmd_rm,
     "build": cmd_build,
