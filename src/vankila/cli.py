@@ -23,7 +23,7 @@ from .config import (
 )
 from .secrets import BUILTIN, delete_secret, resolve_bindings, save_secret
 from .smol import SMOLVM_VERSION, Smol, check_kvm, find_binary
-from .ui import Fail, bold, clean, dim, green, human_size, info, ok, red, say, warn, yellow
+from .ui import Fail, bold, clean, confirm, dim, green, human_size, info, ok, red, say, warn, yellow
 
 HELP = f"""\
 {bold("vk")} runs coding agents in micro-VMs, with your project mounted, egress filtered by an
@@ -51,6 +51,7 @@ allow list, and secrets that never enter the VM.
 {bold("Manage")}
   vk ls                  all sandboxes
   vk du                  disk used by images, sandboxes and their state
+  vk prune               delete images no sandbox uses, and build leftovers
   vk stop                stop this sandbox (it restarts in about a second)
   vk rm [--state]        delete this sandbox; --state also drops harness sessions
   vk build [--refresh]   build the image; --refresh updates all tools
@@ -310,7 +311,7 @@ def cmd_du(project: Project, argv: list[str], assume_yes: bool) -> int:
     binary = find_binary()
     found = usage.collect(Smol(binary) if binary else None)
     default = _default_image(project)
-    freeable = usage.prunable(found, {default})
+    plan = usage.plan_prune(found, {default})
 
     images_total = sum(i.size for i in found.images)
     say(f"{bold('Images')}  {human_size(images_total)}  {dim(str(usage.images_dir()))}")
@@ -341,14 +342,59 @@ def cmd_du(project: Project, argv: list[str], assume_yes: bool) -> int:
     if not found.smolvm_available:
         say(f"  {dim('smolvm is not installed, so VM disks are not counted')}")
     if found.other:
-        say(f"{bold('Other')}  {human_size(found.other)}  {dim('build logs and leftovers')}")
+        say(f"{bold('Other')}  {human_size(found.other)}  {dim('logs of deleted images, unfinished builds')}")
 
     line = f"{bold('Total')}  {human_size(found.total)}"
-    if freeable:
-        line += f"  {dim('·')} vk prune frees {human_size(sum(i.size for i in freeable))}"
+    if plan.size:
+        line += f"  {dim('·')} vk prune frees {human_size(plan.size)}"
     say(line)
     if any(box.state == "removed" for box in found.sandboxes):
         say(dim("  State of removed sandboxes holds harness sessions. To drop it: vk -C <dir> rm --state"))
+    return 0
+
+
+def cmd_prune(project: Project, argv: list[str], assume_yes: bool) -> int:
+    parser = argparse.ArgumentParser(prog="vk prune", description="delete images no sandbox uses")
+    parser.add_argument("-n", "--dry-run", action="store_true", help="only show what would be deleted")
+    args = parser.parse_args(argv)
+    binary = find_binary()
+    found = usage.collect(Smol(binary) if binary else None)
+    default = _default_image(project)
+
+    plan = usage.plan_prune(found, {default})
+    if plan.blocked_by:
+        warn("Keeping all images: no record of which image these sandboxes use:")
+        for box in plan.blocked_by:
+            say(f"  {clean(box.root)}")
+        say(dim("  `vk rm` them (from their project directories), then prune again."))
+    images, leftovers = plan.images, plan.leftovers
+    if not images and not leftovers:
+        ok("Nothing to prune")
+        return 0
+    for img in images:
+        say(f"  {img.hash}  {human_size(img.size):>10}  unused image")
+    for path, size in leftovers:
+        say(f"  {clean(path.name)}  {human_size(size):>10}  {dim('leftover from a build')}")
+    total = human_size(plan.size)
+    if args.dry_run:
+        info(f"Would free {total}")
+        return 0
+    if not assume_yes:
+        if not sys.stdin.isatty():
+            raise Fail("vk prune deletes files and there's no terminal to confirm", "pass -y: vk -y prune")
+        if not confirm(f"Delete these, freeing {total}?", default=False):
+            info("Nothing deleted")
+            return 0
+    for img in images:
+        shutil.rmtree(img.path, ignore_errors=True)
+        img.log.unlink(missing_ok=True)
+    for path, _size in leftovers:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+    kept = dim(f"  (kept the default image {default})") if any(i.hash == default for i in found.images) else ""
+    ok(f"Freed {total}{kept}")
     return 0
 
 
@@ -437,6 +483,7 @@ COMMANDS = {
     "audit": cmd_audit,
     "ls": cmd_ls,
     "du": cmd_du,
+    "prune": cmd_prune,
     "stop": cmd_stop,
     "rm": cmd_rm,
     "build": cmd_build,

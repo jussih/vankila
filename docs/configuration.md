@@ -54,6 +54,11 @@ audit log.
 `vk du` shows how much of this each image and sandbox takes: the images, each sandbox's VM disk (kept by
 smolvm) and its `projects/<machine>/` state, and the total.
 
+Images pile up as `[tools]` changes and `vk build --refresh` runs. `vk prune` deletes every image that no
+sandbox was created from, except the default image (the one a project without its own `[tools]` uses), and
+build logs or staging directories left behind. A running sandbox reads its image, so if vk can't tell which
+image a sandbox uses, it keeps them all. Harness state is never pruned: `vk rm --state` drops it.
+
 ## Harness config
 
 To give every sandbox your `CLAUDE.md`, `AGENTS.md`, skills and so on, put them in the global overlay.

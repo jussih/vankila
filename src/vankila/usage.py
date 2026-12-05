@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -22,8 +23,12 @@ def projects_dir() -> Path:
 class Image:
     hash: str
     path: Path
-    size: int
+    size: int           # with its build log
     users: list[str] = field(default_factory=list)
+
+    @property
+    def log(self) -> Path:
+        return self.path.with_name(f"{self.hash}.log")
 
 
 @dataclass
@@ -40,17 +45,17 @@ class Sandbox:
 class Usage:
     images: list[Image]
     sandboxes: list[Sandbox]
-    other: int          # build logs, leftover build directories
+    leftovers: list[tuple[Path, int]]   # logs of deleted images, unfinished builds
     smolvm_available: bool
+
+    @property
+    def other(self) -> int:
+        return sum(size for _path, size in self.leftovers)
 
     @property
     def total(self) -> int:
         return (sum(i.size for i in self.images) + sum(s.disk + s.state_size for s in self.sandboxes)
                 + self.other)
-
-    def unknown_images(self) -> list[Sandbox]:
-        """Sandboxes whose image can't be told. Pruning could break them."""
-        return [s for s in self.sandboxes if s.state != "removed" and s.image is None]
 
 
 def _desired(machine: str) -> dict:
@@ -110,19 +115,46 @@ def collect(smol: Smol | None) -> Usage:
             ))
 
     images: list[Image] = []
-    other = 0
+    leftovers: list[tuple[Path, int]] = []
     if images_dir().is_dir():
-        for entry in sorted(images_dir().iterdir()):
-            if entry.is_dir() and (entry / "base.smolmachine").exists():
+        entries = sorted(images_dir().iterdir())
+        built = {e.name for e in entries if e.is_dir() and (e / "base.smolmachine").exists()}
+        for entry in entries:
+            if entry.name in built:
                 users = [s.root for s in sandboxes if s.image == entry.name and s.state != "removed"]
-                images.append(Image(entry.name, entry, tree_size(entry)[0], users))
+                log = entry.with_name(f"{entry.name}.log")
+                size = tree_size(entry)[0] + (log.stat().st_blocks * 512 if log.is_file() else 0)
+                images.append(Image(entry.name, entry, size, users))
+            elif entry.suffix == ".log" and entry.stem in built:
+                continue
             elif entry.is_dir():
-                other += tree_size(entry)[0]
+                leftovers.append((entry, tree_size(entry)[0]))
             elif entry.is_file():
-                other += entry.stat().st_blocks * 512
-    return Usage(images=images, sandboxes=sandboxes, other=other, smolvm_available=smol is not None)
+                leftovers.append((entry, entry.stat().st_blocks * 512))
+    return Usage(images=images, sandboxes=sandboxes, leftovers=leftovers, smolvm_available=smol is not None)
 
 
-def prunable(usage: Usage, keep: set[str]) -> list[Image]:
-    """Images no sandbox was created from, apart from those in `keep`."""
-    return [image for image in usage.images if not image.users and image.hash not in keep]
+# A build writes its log and staging directory as it goes: leave young ones alone.
+LEFTOVER_MIN_AGE_S = 3600
+
+
+@dataclass
+class PrunePlan:
+    images: list[Image]
+    leftovers: list[tuple[Path, int]]
+    blocked_by: list[Sandbox]   # sandboxes whose image is unknown, so no image is pruned
+
+    @property
+    def size(self) -> int:
+        return sum(i.size for i in self.images) + sum(size for _path, size in self.leftovers)
+
+
+def plan_prune(usage: Usage, keep: set[str]) -> PrunePlan:
+    """Images no sandbox was created from, apart from those in `keep`, and old build leftovers."""
+    now = time.time()
+    leftovers = [(path, size) for path, size in usage.leftovers
+                 if now - path.lstat().st_mtime >= LEFTOVER_MIN_AGE_S]
+    # A sandbox reads its image while it runs, so a wrong guess would break it.
+    blocked_by = [s for s in usage.sandboxes if s.state != "removed" and s.image is None]
+    images = [] if blocked_by else [i for i in usage.images if not i.users and i.hash not in keep]
+    return PrunePlan(images, leftovers, blocked_by)

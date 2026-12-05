@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from vankila import audit, cli, config, confine, sandbox, seed, smol, trust  # noqa: E402
+from vankila import audit, cli, config, confine, image, sandbox, seed, smol, trust  # noqa: E402
 from vankila import ui  # noqa: E402
 from vankila.ui import Fail  # noqa: E402
 
@@ -83,6 +83,13 @@ class Env(unittest.TestCase):
         (staging / "payload.json").write_text(json.dumps(payload))
         subprocess.run([sys.executable, "-I", str(staging / "apply_harness.py"), str(staging)], check=True)
         return claude, pi
+
+    def stale_image(self, name="deadbeef0000"):
+        stale = Path(os.environ["XDG_DATA_HOME"]) / "vankila" / "images" / name
+        stale.mkdir(parents=True)
+        (stale / "base.smolmachine").write_bytes(b"x" * 4096)
+        (stale.parent / f"{name}.log").write_text("log")
+        return stale
 
     def write_config(self, text):
         (self.project / "vankila.toml").write_text(text)
@@ -850,13 +857,6 @@ class SmolvmInstall(Env):
 
 
 class DiskUsage(Env):
-    def stale_image(self, name="deadbeef0000"):
-        stale = Path(os.environ["XDG_DATA_HOME"]) / "vankila" / "images" / name
-        stale.mkdir(parents=True)
-        (stale / "base.smolmachine").write_bytes(b"x" * 4096)
-        (stale.parent / f"{name}.log").write_text("log")
-        return stale
-
     def test_du_lists_images_sandboxes_and_total(self):
         self.assertEqual(self.vk("true"), 0)
         self.stale_image()
@@ -866,7 +866,7 @@ class DiskUsage(Env):
         self.assertIn(f"used by {self.project}", self.output)
         self.assertIn("disk", self.output)
         self.assertIn("Total", self.output)
-        self.assertIn("vk prune frees 4.0 KiB", self.output)
+        self.assertIn("vk prune frees 8.0 KiB", self.output)
 
     def test_du_reports_state_left_by_a_removed_sandbox(self):
         self.assertEqual(self.vk("true"), 0)
@@ -884,6 +884,68 @@ class DiskUsage(Env):
         fake = mock.Mock(returncode=0, stdout=b"\n")
         with mock.patch.object(smol.Smol, "run", return_value=fake):
             self.assertIsNone(smol.Smol("x").disk_usage("vk-demo"))
+
+
+class Prune(Env):
+    def images(self):
+        return sorted(p.name for p in (Path(os.environ["XDG_DATA_HOME"]) / "vankila" / "images").iterdir())
+
+    def test_prune_deletes_unused_images_and_keeps_used_ones(self):
+        self.assertEqual(self.vk("true"), 0)
+        used = image.image_hash(config.load_project(self.project).config["tools"])
+        stale = self.stale_image()
+        self.assertEqual(self.vk("-y", "prune"), 0)
+        self.assertFalse(stale.exists())
+        self.assertFalse(stale.with_name("deadbeef0000.log").exists())
+        self.assertIn(used, self.images())
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(len(self.calls("pack", "create")), 1)
+
+    def test_prune_keeps_the_default_image_with_no_sandbox(self):
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(self.vk("rm"), 0)
+        self.assertEqual(self.vk("-y", "prune"), 0)
+        self.assertIn("Nothing to prune", self.output)
+        self.assertTrue(self.images())
+
+    def test_prune_removes_an_image_once_its_sandbox_is_gone(self):
+        self.write_config('[tools]\napt = ["jq"]\n')
+        self.assertEqual(self.vk("true"), 0)
+        custom = image.image_hash(config.load_project(self.project).config["tools"])
+        self.assertEqual(self.vk("-y", "prune"), 0)
+        self.assertIn(custom, self.images())
+        self.assertEqual(self.vk("rm"), 0)
+        self.assertEqual(self.vk("-y", "prune"), 0)
+        self.assertNotIn(custom, self.images())
+
+    def test_dry_run_and_no_tty_delete_nothing(self):
+        stale = self.stale_image()
+        self.assertEqual(self.vk("prune", "--dry-run"), 0)
+        self.assertIn("deadbeef0000", self.output)
+        self.assertTrue(stale.exists())
+        self.assertEqual(self.vk("prune"), 1)
+        self.assertIn("-y", self.output)
+        self.assertTrue(stale.exists())
+
+    def test_sandbox_with_unknown_image_blocks_image_pruning(self):
+        self.assertEqual(self.vk("true"), 0)
+        (config.state_home() / "projects" / config.load_project(self.project).machine / "desired.json").unlink()
+        stale = self.stale_image()
+        self.assertEqual(self.vk("-y", "prune"), 0)
+        self.assertIn("Keeping all images", self.output)
+        self.assertTrue(stale.exists())
+
+    def test_old_build_leftovers_go_young_ones_stay(self):
+        images = Path(os.environ["XDG_DATA_HOME"]) / "vankila" / "images"
+        images.mkdir(parents=True)
+        old, young = images / "aaaa.tmp", images / "bbbb.log"
+        old.mkdir()
+        (old / "base.smolmachine").write_text("half")
+        young.write_text("building")
+        os.utime(old, (0, 0))
+        self.assertEqual(self.vk("-y", "prune"), 0)
+        self.assertFalse(old.exists())
+        self.assertTrue(young.exists())
 
 
 class Rendering(unittest.TestCase):
