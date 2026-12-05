@@ -137,6 +137,11 @@ because the new starter file the next sandbox run writes may allow more. `-y` do
 `vk init` and `vk allow` approve what they write themselves. `config.toml` needs no approval, because the
 guest can't reach it.
 
+Commands about the host or every sandbox never read `vankila.toml`, so they work anywhere, even next to
+an unapproved or broken file: `vk ls`, `vk du`, `vk prune`, `vk selftest`, and `vk auth <name>` for a
+built-in credential (or with `--rm`). `vk trust`, `vk init` and `vk audit` work while the file awaits
+approval too. Every other command loads the project's approved file, and the sandbox commands need one.
+
 ### When a change takes effect
 
 | Setting | Takes effect |

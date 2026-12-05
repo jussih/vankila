@@ -97,12 +97,23 @@ def _ensure_project_file(cwd: Path) -> None:
     info(dim("A starter config for this new sandbox. Edit it to change what's allowed and more."))
 
 
-def _project_for(command: str, directory: str | None) -> Project:
+def _is_global(argv: list[str]) -> bool:
+    if argv[0] in GLOBAL_COMMANDS:
+        return True
+    if argv[0] == "auth":
+        # Storing or forgetting a secret is host-wide. Only a project's own
+        # [credentials.*] name needs its file, to know the name exists.
+        names = [arg for arg in argv[1:] if not arg.startswith("-")]
+        builtin = {provider.name for provider in BUILTIN}
+        return bool(names) and ("--rm" in argv[1:] or names[0] in builtin)
+    return False
+
+
+def _project_for(argv: list[str], directory: str | None) -> Project:
     cwd = Path(directory).resolve() if directory else Path.cwd().resolve()
-    if command in ("trust", "init", "selftest", "audit", "du", "prune"):
-        # These must work while vankila.toml is unapproved, or even unparseable.
-        # `audit` most of all: a tampered file is when you want the log.
-        # `du` and `prune` look at every sandbox, not this project.
+    command = argv[0]
+    if _is_global(argv) or command in UNAPPROVED_OK:
+        # Never read vankila.toml: the settings come from the defaults and config.toml.
         return load_project(cwd, read_project_file=False)
     needs_file = command not in COMMANDS or command in SANDBOX_COMMANDS or command == "allow"
     if needs_file:
@@ -531,8 +542,17 @@ COMMANDS = {
     "doctor": cmd_doctor,
     "selftest": cmd_selftest,
 }
-# Commands that start the sandbox, besides anything that isn't a vk command.
+# Commands that start the sandbox, besides anything that isn't a vk command. They need an
+# approved vankila.toml, and write the starter file where there is none.
 SANDBOX_COMMANDS = ("claude", "pi", "shell", "sh")
+# Work anywhere: about the host or every sandbox, never one project, so they never read
+# vankila.toml. `vk auth <name>` for a built-in credential is one too: see _is_global.
+# `du` and `prune` keep the image a new project would use, from the defaults and config.toml.
+GLOBAL_COMMANDS = ("ls", "du", "prune", "selftest")
+# About this location, but they must work while vankila.toml is unapproved, or even
+# unparseable. `audit` most of all: a tampered file is when you want the log.
+UNAPPROVED_OK = ("trust", "init", "audit")
+# Every other command loads this project's approved file, if it has one.
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -555,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"vankila {__version__} (smolvm {SMOLVM_VERSION})")
         return 0
     try:
-        project = _project_for(argv[0], directory)
+        project = _project_for(argv, directory)
         handler = COMMANDS.get(argv[0])
         if handler:
             return handler(project, argv[1:], assume_yes)

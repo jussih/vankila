@@ -193,6 +193,20 @@ class FirstRun(Env):
         self.assertIn("deleted", self.output)
         self.assertFalse((self.project / "vankila.toml").exists())
 
+    def test_global_commands_ignore_an_unapproved_file(self):
+        (self.project / "vankila.toml").write_text("not [valid toml\n")
+        for args in (("ls",), ("du",), ("prune", "-n"), ("auth", "--rm", "stripe")):
+            self.assertEqual(self.vk(*args), 0, args)
+        with mock.patch("sys.stdin", io.StringIO("sk-test\n")):
+            self.assertEqual(self.vk("auth", "anthropic"), 0)
+        self.assertIn("Stored anthropic", self.output)
+        # A project's own credential name is defined in its file, so that still needs approving.
+        (self.project / "vankila.toml").write_text('[credentials.stripe]\nenv = "STRIPE"\n')
+        with mock.patch("sys.stdin", io.StringIO("sk-test\n")):
+            self.assertEqual(self.vk("auth", "stripe"), 1)
+        self.assertIn("needs approval", self.output)
+        self.assertEqual(self.vk("status"), 1)
+
     def test_management_commands_write_no_file(self):
         for command in ("status", "du", "ls", "doctor", "audit"):
             self.vk(command)
