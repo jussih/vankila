@@ -98,7 +98,8 @@ class Env(unittest.TestCase):
 
 
 class FirstRun(Env):
-    def test_zero_config_run_builds_creates_starts_execs_stops(self):
+    def test_first_run_builds_creates_starts_execs_stops(self):
+        (self.project / "package.json").write_text("{}")
         self.assertEqual(self.vk("cargo", "test"), 0)
         self.assertTrue(self.calls("pack", "create"))
         create = self.creates()[-1]["argv"]
@@ -110,6 +111,63 @@ class FirstRun(Env):
         self.assertEqual(exec_call[exec_call.index("--workdir") + 1], "/workspace/demo")
         self.assertEqual(exec_call[exec_call.index("--") + 1:], ["cargo", "test"])
         self.assertTrue(self.calls("machine", "stop"))
+
+    def test_first_run_in_a_new_location_writes_what_init_writes(self):
+        other = self.home / "code" / "other"
+        other.mkdir()
+        self.assertEqual(self.vk("-C", str(other), "init"), 0)
+        self.assertEqual(self.vk("true"), 0)
+        written = (self.project / "vankila.toml").read_text()
+        self.assertEqual(written, (other / "vankila.toml").read_text())
+        self.assertEqual(written, config.render_template(self.project))
+        self.assertIn("--mem", self.creates()[-1]["argv"])
+        self.assertIn("4096", self.creates()[-1]["argv"])
+        # Approved as written, so the next run doesn't ask.
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(len(self.creates()), 1)
+
+    def test_first_run_writes_at_the_project_root(self):
+        (self.project / ".git").mkdir()
+        sub = self.project / "src"
+        sub.mkdir()
+        os.chdir(sub)
+        self.assertEqual(self.vk("claude"), 0)
+        self.assertTrue((self.project / "vankila.toml").exists())
+        self.assertFalse((sub / "vankila.toml").exists())
+
+    def test_existing_sandbox_without_a_file_is_left_alone(self):
+        project = config.load_project(self.project, read_project_file=False)
+        project.state_dir.mkdir(parents=True)
+        self.assertEqual(self.vk("true"), 0)
+        self.assertFalse((self.project / "vankila.toml").exists())
+
+    def test_deleted_file_is_not_silently_replaced(self):
+        self.assertEqual(self.vk("true"), 0)
+        (self.project / "vankila.toml").unlink()
+        self.assertEqual(self.vk("true"), 1)
+        self.assertIn("deleted", self.output)
+        self.assertFalse((self.project / "vankila.toml").exists())
+
+    def test_management_commands_write_no_file(self):
+        for command in ("status", "du", "ls", "doctor", "audit"):
+            self.vk(command)
+        self.assertFalse((self.project / "vankila.toml").exists())
+
+    def test_allow_in_a_new_location_starts_from_the_init_file(self):
+        self.assertEqual(self.vk("allow", "api.stripe.com"), 0)
+        text = (self.project / "vankila.toml").read_text()
+        self.assertEqual(text, config.add_allowed_host(config.render_template(self.project), "api.stripe.com"))
+        self.assertEqual(self.vk("true"), 0)
+
+    def test_unwritable_project_runs_on_defaults(self):
+        with mock.patch("vankila.cli.write_project_file", side_effect=PermissionError(13, "Permission denied")):
+            self.assertEqual(self.vk("true"), 0)
+        self.assertIn("built-in defaults apply", self.output)
+
+    def test_first_run_in_home_writes_nothing(self):
+        os.chdir(self.home)
+        self.assertEqual(self.vk("claude"), 1)
+        self.assertFalse((self.home / "vankila.toml").exists())
 
     def test_exit_code_passes_through(self):
         self.assertEqual(self.vk("exit-seven"), 7)

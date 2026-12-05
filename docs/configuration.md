@@ -1,6 +1,7 @@
 # Configuration reference
 
-No configuration is required. This page covers where vankila keeps its files, how to give every sandbox
+No configuration is required: the first run in a project writes a starter `vankila.toml`, the same as
+`vk init`. This page covers where vankila keeps its files, how to give every sandbox
 your harness config, and every `vankila.toml` option.
 
 ## Where files live

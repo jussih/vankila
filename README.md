@@ -93,8 +93,10 @@ stops when the last one exits, and tells you if anything was blocked along the w
 
 ## Configuration
 
-No config is required. `vk init` writes a starter file with presets detected from your project, and the
-common options commented out so you can switch them on without looking them up.
+No config is required. The first `vk` run in a project writes a starter `vankila.toml`, the same file
+`vk init` writes: network presets detected from your project, and the common options commented out so
+you can switch them on without looking them up. A project whose sandbox already runs without the file
+keeps running that way until you `vk init`.
 Settings merge in this order: built-in defaults, `~/.config/vankila/config.toml`, then the project's
 `vankila.toml`. A later value replaces an earlier one, including lists, with one exception: hosts in
 the global `network.allow` always apply, in addition to the project's. See the

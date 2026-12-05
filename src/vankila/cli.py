@@ -16,6 +16,8 @@ from .config import (
     PROJECT_FILE,
     Project,
     add_allowed_host,
+    check_mountable,
+    find_root,
     load_project,
     project_from_text,
     render_template,
@@ -56,12 +58,45 @@ allow list, and secrets that never enter the VM.
   vk rm [--state]        delete this sandbox; --state also drops harness sessions
   vk build [--refresh]   build the image; --refresh updates all tools
 
-No config is needed. Options: -y/--yes skips prompts, -C DIR picks the project.
+No setup is needed: the first run in a project writes the same vankila.toml as `vk init`.
+Options: -y/--yes skips prompts, -C DIR picks the project.
 """
+
+
+def _write_init(directory: Path) -> str:
+    """Write and approve the starter vankila.toml. Every way a project gets one comes here."""
+    text = render_template(directory)
+    write_project_file(directory, text, create=True)
+    project = Project(root=directory, cwd=directory, config={})
+    trust.record(project, text)
+    audit.record(project, "init.written", sha256=audit.text_digest(text))
+    ok(f"Wrote {directory / PROJECT_FILE}")
+    return text
+
+
+def _init_new_location(cwd: Path, command: str) -> None:
+    """Give a project its starter file before its first sandbox, or its first `vk allow`."""
+    root = find_root(cwd)
+    if os.path.lexists(root / PROJECT_FILE):
+        return
+    project = Project(root=root, cwd=cwd, config={})
+    if trust.approved_text(project) is not None:
+        return  # The file was deleted: loading the project asks about that.
+    if command != "allow" and project.state_dir.exists():
+        return  # A sandbox already runs here without a file: don't change it under it.
+    check_mountable(root)
+    try:
+        _write_init(root)
+    except OSError as err:
+        warn(f"Could not write {root / PROJECT_FILE}, so the built-in defaults apply: {err.strerror}")
+        return
+    info(dim("A starter config for this new sandbox. Edit it to change what's allowed and more."))
 
 
 def _project_for(command: str, directory: str | None) -> Project:
     cwd = Path(directory).resolve() if directory else Path.cwd().resolve()
+    if command not in COMMANDS or command in SANDBOX_COMMANDS or command == "allow":
+        _init_new_location(cwd, command)
     if command in ("trust", "init", "selftest", "audit", "du", "prune"):
         # These must work while vankila.toml is unapproved, or even unparseable.
         # `audit` most of all: a tampered file is when you want the log.
@@ -115,10 +150,7 @@ def cmd_init(project: Project, argv: list[str], assume_yes: bool) -> int:
     if os.path.lexists(path):
         info(f"{path} already exists")
         return 0
-    text = render_template(project.cwd)
-    write_project_file(project.cwd, text, create=True)
-    trust.record(Project(root=project.cwd, cwd=project.cwd, config={}), text)
-    ok(f"Wrote {PROJECT_FILE}")
+    _write_init(project.cwd)
     return 0
 
 
@@ -490,6 +522,8 @@ COMMANDS = {
     "doctor": cmd_doctor,
     "selftest": cmd_selftest,
 }
+# Commands that start the sandbox, besides anything that isn't a vk command.
+SANDBOX_COMMANDS = ("claude", "pi", "shell", "sh")
 
 
 def main(argv: list[str] | None = None) -> int:

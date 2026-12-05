@@ -29,7 +29,7 @@ secrets, or walk off with your tokens. It doesn't fully stop data leaving the sa
 | Permission prompts off | Autonomy is the point | The agent acts without asking | `harness.claude.skip_permissions = false` |
 | Live read-write project mount | Copying a project on every run costs too much | The agent can change or delete anything in it, including `.git` | `sandbox.snapshot = true` |
 | Project files can later run on your host | Follows from the live mount | Git hooks, `.envrc` and build scripts can run outside the VM | Review the warning; hook and config changes are warned about, not blocked |
-| Broad default egress | Zero-config startup | `github.com` and the registries can receive data | `vk init`, then trim the presets |
+| Broad default egress | Starting without setup | `github.com` and the detected registries can receive data | Trim `network.presets` in the `vankila.toml` the first run writes |
 | IP-based egress filter | The hostname-aware options can't be combined with the credential boundary | The allow list won't stop deliberate exfiltration | None yet: don't give the sandbox data that must not leave |
 | TLS interception CA in the guest | Required to inject credentials | The guest trusts the boundary's CA, though it can only attack itself with it | Nothing to set |
 | Bound credentials stay usable | The agent has to be able to do its work | It can act within a token's scopes, and that outlasts the VM | Use narrowly scoped tokens |
@@ -82,6 +82,7 @@ Each line has `ts`, `event`, `session` (one id per `vk` process, to tell concurr
 | `egress.denied` | A blocked connection, as smolvm reported it, logged once |
 | `allowlist.update`, `allow.added` | The allow list changed live, or `vk allow` added a host |
 | `trust.approved`, `trust.refused`, `trust.deletion_accepted` | `vankila.toml` decisions, with SHA-256 digests; an approval records the approved text |
+| `init.written` | `vk init`, the first run in a project, or `vk allow` wrote and approved the starter `vankila.toml` |
 | `git.changed` | The guest changed git hooks or config, which run on the host |
 | `auth.stored`, `auth.removed` | `vk auth` changed a stored secret (the name only) |
 | `snapshot`, `snapshot.failed`, `setup.run`, `disk.low` | The safety nets and project setup |
