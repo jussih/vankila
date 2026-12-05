@@ -135,11 +135,56 @@ class FirstRun(Env):
         self.assertTrue((self.project / "vankila.toml").exists())
         self.assertFalse((sub / "vankila.toml").exists())
 
-    def test_existing_sandbox_without_a_file_is_left_alone(self):
-        project = config.load_project(self.project, read_project_file=False)
-        project.state_dir.mkdir(parents=True)
+    def legacy_sandbox(self):
+        """A sandbox from before every project had a file: created on the defaults, no file."""
+        self.write_config("")
         self.assertEqual(self.vk("true"), 0)
-        self.assertFalse((self.project / "vankila.toml").exists())
+        (self.project / "vankila.toml").unlink()
+        trust.forget(config.load_project(self.project, read_project_file=False))
+
+    def test_existing_sandbox_without_a_file_gets_one_that_keeps_it(self):
+        self.legacy_sandbox()
+        self.assertEqual(self.vk("true"), 0)
+        project = trust.load_approved(self.project, require_file=True)
+        defaults = config.load_project(self.project, read_project_file=False)
+        self.assertEqual(project.allowed_hosts(), defaults.allowed_hosts())
+        self.assertEqual(project.config["sandbox"]["memory"], 8192)
+        self.assertEqual(len(self.creates()), 1)  # Not recreated.
+
+    def test_allow_on_an_existing_sandbox_keeps_its_allow_list(self):
+        self.legacy_sandbox()
+        self.assertEqual(self.vk("allow", "api.stripe.com"), 0)
+        hosts = trust.load_approved(self.project, require_file=True).allowed_hosts()
+        self.assertIn("registry.npmjs.org", hosts)
+        self.assertIn("api.stripe.com", hosts)
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(len(self.creates()), 1)
+
+    def test_pinned_values_come_from_the_global_config(self):
+        global_config = Path(os.environ["XDG_CONFIG_HOME"]) / "vankila" / "config.toml"
+        global_config.parent.mkdir(parents=True)
+        global_config.write_text('[sandbox]\ncpus = 2\nsetup = ["echo \\"hi\\""]\n')
+        data = tomllib.loads(config.render_template(self.project, pinned=True))
+        self.assertEqual(data["sandbox"]["cpus"], 2)
+        self.assertEqual(data["sandbox"]["setup"], ['echo "hi"'])
+        self.assertEqual(data["sandbox"]["memory"], 8192)
+        self.assertEqual(data["network"]["presets"], config.DEFAULTS["network"]["presets"])
+
+    def test_a_new_file_takes_the_global_config(self):
+        global_config = Path(os.environ["XDG_CONFIG_HOME"]) / "vankila" / "config.toml"
+        global_config.parent.mkdir(parents=True)
+        global_config.write_text('[sandbox]\ncpus = 8\n[registries]\ncooldown_days = 3\n')
+        self.assertEqual(self.vk("true"), 0)
+        data = tomllib.loads((self.project / "vankila.toml").read_text())
+        self.assertEqual(data["sandbox"]["cpus"], 8)
+        self.assertEqual(data["registries"]["cooldown_days"], 3)
+        # Not set globally, so the starter's own choices.
+        self.assertEqual(data["sandbox"]["memory"], config.STARTER_MEMORY)
+        self.assertEqual(data["network"]["presets"], config.detect_presets(self.project))
+        global_config.write_text('[sandbox]\nmemory = 2048\n[network]\npresets = ["claude"]\n')
+        data = tomllib.loads(config.render_template(self.project))
+        self.assertEqual(data["sandbox"]["memory"], 2048)
+        self.assertEqual(data["network"]["presets"], ["claude"])
 
     def test_deleted_file_is_not_silently_replaced(self):
         self.assertEqual(self.vk("true"), 0)
@@ -152,6 +197,9 @@ class FirstRun(Env):
         for command in ("status", "du", "ls", "doctor", "audit"):
             self.vk(command)
         self.assertFalse((self.project / "vankila.toml").exists())
+        self.assertEqual(self.vk("status"), 0)
+        self.assertIn("no vankila.toml yet", self.output)
+        self.assertNotIn("Egress allow list", self.output)
 
     def test_allow_in_a_new_location_starts_from_the_init_file(self):
         self.assertEqual(self.vk("allow", "api.stripe.com"), 0)
@@ -159,10 +207,11 @@ class FirstRun(Env):
         self.assertEqual(text, config.add_allowed_host(config.render_template(self.project), "api.stripe.com"))
         self.assertEqual(self.vk("true"), 0)
 
-    def test_unwritable_project_runs_on_defaults(self):
+    def test_unwritable_project_does_not_run(self):
         with mock.patch("vankila.cli.write_project_file", side_effect=PermissionError(13, "Permission denied")):
-            self.assertEqual(self.vk("true"), 0)
-        self.assertIn("built-in defaults apply", self.output)
+            self.assertEqual(self.vk("true"), 1)
+        self.assertIn("could not write", self.output)
+        self.assertFalse(self.state_file.exists())
 
     def test_first_run_in_home_writes_nothing(self):
         os.chdir(self.home)
@@ -321,6 +370,7 @@ class Trust(Env):
         isatty, answer = self.tty(["y"])
         with isatty, answer:
             self.assertEqual(self.vk("true"), 0)
+        self.assertEqual((self.project / "vankila.toml").read_text(), config.render_template(self.project))
         self.assertEqual(self.vk("true"), 0)
 
     def test_deleting_a_config_can_not_silently_move_the_root_up(self):
@@ -334,6 +384,8 @@ class Trust(Env):
         (sub / "vankila.toml").unlink()
         self.assertEqual(self.vk("true"), 1)
         self.assertIn("deleted", self.output)
+        # Nor did the starter file land at the git root before the deletion was refused.
+        self.assertFalse((self.project / "vankila.toml").exists())
 
     def test_prompt_shows_escape_sequences_harmlessly(self):
         (self.project / "vankila.toml").write_text('# \x1b]52;c;aGk=\x07\n')

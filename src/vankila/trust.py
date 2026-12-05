@@ -78,15 +78,16 @@ def _show_diff(approved: str, text: str) -> None:
 
 
 def _confirm_deletion(project: Project, approved: str) -> None:
-    """A deleted file isn't "no config": it restores the broader defaults."""
+    """A deleted file isn't "no config": the next sandbox run writes a new, maybe broader, one."""
     if not sys.stdin.isatty():
         audit.record(project, "trust.refused", change="deleted, without a terminal",
                      approved_sha256=audit.text_digest(approved))
         raise Fail(f"{PROJECT_FILE} was deleted and needs approval", "run: vk trust")
     say(bold(f"{project.root / PROJECT_FILE} was deleted. The agent can do that, so check it."))
-    say("Without it the built-in defaults apply, which may allow more. The approved file said:")
+    say("If you accept, the next sandbox run writes a new starter file, which may allow more.")
+    say("The approved file said:")
     _show_diff(approved, "")
-    if not confirm("Accept the deletion and use the defaults?", default=False):
+    if not confirm("Accept the deletion?", default=False):
         audit.record(project, "trust.refused", change="deleted", approved_sha256=audit.text_digest(approved))
         raise Fail(f"deleting {PROJECT_FILE} not approved", "restore the file, or run `vk trust` when ready")
     forget(project)
@@ -123,7 +124,7 @@ def ensure_trusted(project: Project, force_prompt: bool = False) -> str | None:
     return text
 
 
-def _check_deleted_configs(cwd: Path) -> None:
+def check_deleted_configs(cwd: Path) -> None:
     """Deleting the file can also move the project root, so look wherever it applied."""
     for directory in (cwd, *cwd.parents):
         if os.path.lexists(directory / PROJECT_FILE):
@@ -133,9 +134,16 @@ def _check_deleted_configs(cwd: Path) -> None:
             ensure_trusted(candidate)
 
 
-def load_approved(cwd: Path) -> Project:
-    """The only way to load a project that vk will act on."""
-    _check_deleted_configs(cwd)
+def load_approved(cwd: Path, require_file: bool = False) -> Project:
+    """The only way to load a project that vk will act on.
+
+    A sandbox only ever runs with an approved file: pass `require_file` to load one for it.
+    Without the flag, a missing file loads the settings a new file would sit on, for
+    commands such as `vk auth` that also work outside a project.
+    """
+    check_deleted_configs(cwd)
     root = find_root(cwd)
     text = ensure_trusted(Project(root=root, cwd=cwd, config={}))
+    if text is None and require_file:
+        raise Fail(f"no {PROJECT_FILE} in {root}", "a sandbox needs one: run `vk init`, or run again")
     return project_from_text(root, cwd, text)

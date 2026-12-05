@@ -82,7 +82,7 @@ Each line has `ts`, `event`, `session` (one id per `vk` process, to tell concurr
 | `egress.denied` | A blocked connection, as smolvm reported it, logged once |
 | `allowlist.update`, `allow.added` | The allow list changed live, or `vk allow` added a host |
 | `trust.approved`, `trust.refused`, `trust.deletion_accepted` | `vankila.toml` decisions, with SHA-256 digests; an approval records the approved text |
-| `init.written` | `vk init`, the first run in a project, or `vk allow` wrote and approved the starter `vankila.toml` |
+| `init.written` | `vk init`, the first sandbox run in a project, or `vk allow` wrote and approved the starter `vankila.toml` |
 | `git.changed` | The guest changed git hooks or config, which run on the host |
 | `auth.stored`, `auth.removed` | `vk auth` changed a stored secret (the name only) |
 | `snapshot`, `snapshot.failed`, `setup.run`, `disk.low` | The safety nets and project setup |

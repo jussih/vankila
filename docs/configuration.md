@@ -1,7 +1,8 @@
 # Configuration reference
 
-No configuration is required: the first run in a project writes a starter `vankila.toml`, the same as
-`vk init`. This page covers where vankila keeps its files, how to give every sandbox
+No configuration is required, but a sandbox always runs with a `vankila.toml`: the first sandbox run in
+a project writes a starter file, the same as `vk init`, filled in from `config.toml`. If it can't, the
+sandbox doesn't start. This page covers where vankila keeps its files, how to give every sandbox
 your harness config, and every `vankila.toml` option.
 
 ## Where files live
@@ -131,7 +132,7 @@ where it is ignored.
 The agent can write to `vankila.toml`, and the file can arrive in a cloned repo, so it applies only once
 you approve that exact content. A new or changed file prompts you with its text or a diff. Without a
 terminal, `vk` stops and asks you to run `vk trust`. Deleting an approved file also needs approval,
-because the defaults may allow more. `-y` doesn't skip any of this.
+because the new starter file the next sandbox run writes may allow more. `-y` doesn't skip any of this.
 
 `vk init` and `vk allow` approve what they write themselves. `config.toml` needs no approval, because the
 guest can't reach it.

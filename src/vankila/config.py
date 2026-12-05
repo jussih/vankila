@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -278,24 +279,64 @@ def detect_presets(root: Path) -> list[str]:
     return presets
 
 
-def render_template(root: Path) -> str:
-    presets = ", ".join(f'"{preset}"' for preset in detect_presets(root))
+def _toml(value: object) -> str:
+    """A TOML value for the strings, numbers, booleans and lists of them the template holds."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml(item) for item in value) + "]"
+    if isinstance(value, str):
+        return json.dumps(value)  # JSON escapes are valid in TOML basic strings.
+    return str(value)
+
+
+# The starter file's own choices, used unless config.toml sets these.
+STARTER_MEMORY = 4096
+
+
+def render_template(root: Path, pinned: bool = False) -> str:
+    """The starter vankila.toml, filled in from the built-in defaults and config.toml.
+
+    A new project gets the presets its files call for and STARTER_MEMORY, unless config.toml
+    sets those. `pinned` keeps the defaults themselves instead: a sandbox that ran before
+    projects always had a file gets the values it was created with.
+    """
+    global_config = load_global()
+    merged = _build_project(root, root, {}).config
+    sandbox, registries = merged["sandbox"], merged["registries"]
+    values = {
+        "presets": merged["network"]["presets"], "cpus": sandbox["cpus"],
+        "memory": sandbox["memory"], "ports": sandbox["ports"], "setup": sandbox["setup"],
+        "cooldown_days": registries["cooldown_days"], "ignore_scripts": registries["ignore_scripts"],
+    }
+    if pinned:
+        note = "# Written for a sandbox that ran without this file: the values below are the ones it used.\n"
+    else:
+        note = ""
+        if "presets" not in global_config.get("network", {}):
+            values["presets"] = detect_presets(root)
+        if "memory" not in global_config.get("sandbox", {}):
+            values["memory"] = STARTER_MEMORY
+    v = {key: _toml(value) for key, value in values.items()}
+
+    def pad(key: str, value: str) -> str:
+        return f"{key} = {value}".ljust(30) + " "  # Comments line up in one column.
     return f"""\
 # vankila sandbox config. Delete anything you don't need: defaults apply.
 # Commented lines are more options, with example values: uncomment one to use it.
 # Any change needs approving: vk asks on the next run, or run `vk trust`.
-
+{note}
 [network]
 # Everything else is blocked. Available presets: {", ".join(sorted(PRESETS))}.
-presets = [{presets}]
+presets = {v["presets"]}
 allow = []                     # e.g. "api.stripe.com", "*.example.com"
 # allow_private = ["10.20.0.0/16"]  # private ranges, e.g. an internal registry
 
 [sandbox]
-cpus = 4
-memory = 4096                  # MiB; a cap, only touched memory is used
-ports = []                     # e.g. "3000" or "8080:80"
-setup = []                     # run once, as the agent user, on a new sandbox
+cpus = {v["cpus"]}
+{pad("memory", v["memory"])}# MiB; a cap, only touched memory is used
+{pad("ports", v["ports"])}# e.g. "3000" or "8080:80"
+{pad("setup", v["setup"])}# run once, as the agent user, on a new sandbox
 # mounts = ["../shared-lib:/workspace/shared-lib:ro"]  # HOST:GUEST, :ro for read-only
 # env = {{ RUST_BACKTRACE = "1" }}  # visible to the guest, so not for secrets
 # overlay = 20                 # GiB for installed packages and caches
@@ -305,8 +346,8 @@ setup = []                     # run once, as the agent user, on a new sandbox
 # snapshot = true              # copy the project before each VM start, keeping 3
 
 [registries]
-cooldown_days = 14             # npm, pnpm, yarn, bun, uv, pip. Cargo has no equivalent yet.
-ignore_scripts = true          # npm-family install scripts
+{pad("cooldown_days", v["cooldown_days"])}# npm, pnpm, yarn, bun, uv, pip. Cargo has no equivalent yet.
+{pad("ignore_scripts", v["ignore_scripts"])}# npm-family install scripts
 
 # The image. Projects with the same values share one; a change builds a new one.
 # [tools]

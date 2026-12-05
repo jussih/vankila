@@ -17,7 +17,6 @@ from .config import (
     Project,
     add_allowed_host,
     check_mountable,
-    find_root,
     load_project,
     project_from_text,
     render_template,
@@ -63,10 +62,14 @@ Options: -y/--yes skips prompts, -C DIR picks the project.
 """
 
 
-def _write_init(directory: Path) -> str:
+def _write_init(directory: Path, pinned: bool = False) -> str:
     """Write and approve the starter vankila.toml. Every way a project gets one comes here."""
-    text = render_template(directory)
-    write_project_file(directory, text, create=True)
+    text = render_template(directory, pinned)
+    try:
+        write_project_file(directory, text, create=True)
+    except OSError as err:
+        raise Fail(f"could not write {directory / PROJECT_FILE}: {err.strerror}",
+                   "a sandbox needs one: make the directory writable, or write it yourself") from err
     project = Project(root=directory, cwd=directory, config={})
     trust.record(project, text)
     audit.record(project, "init.written", sha256=audit.text_digest(text))
@@ -74,35 +77,38 @@ def _write_init(directory: Path) -> str:
     return text
 
 
-def _init_new_location(cwd: Path, command: str) -> None:
-    """Give a project its starter file before its first sandbox, or its first `vk allow`."""
-    root = find_root(cwd)
-    if os.path.lexists(root / PROJECT_FILE):
+def _ensure_project_file(cwd: Path) -> None:
+    """A sandbox always runs with a vankila.toml: write the starter file where there is none.
+
+    Run after trust.check_deleted_configs, so a deleted approved file has been accepted
+    first and isn't silently replaced.
+    """
+    project = load_project(cwd, read_project_file=False)
+    if os.path.lexists(project.root / PROJECT_FILE):
         return
-    project = Project(root=root, cwd=cwd, config={})
-    if trust.approved_text(project) is not None:
-        return  # The file was deleted: loading the project asks about that.
-    if command != "allow" and project.state_dir.exists():
-        return  # A sandbox already runs here without a file: don't change it under it.
-    check_mountable(root)
-    try:
-        _write_init(root)
-    except OSError as err:
-        warn(f"Could not write {root / PROJECT_FILE}, so the built-in defaults apply: {err.strerror}")
+    check_mountable(project.root)
+    if project.state_dir.exists():
+        # It ran on the settings a file sits on, from before projects always had one.
+        # Pin those, so the sandbox isn't recreated or its allow list cut under it.
+        _write_init(project.root, pinned=True)
+        info(dim("This sandbox ran without a config. The file keeps the values it used: edit it as you like."))
         return
+    _write_init(project.root)
     info(dim("A starter config for this new sandbox. Edit it to change what's allowed and more."))
 
 
 def _project_for(command: str, directory: str | None) -> Project:
     cwd = Path(directory).resolve() if directory else Path.cwd().resolve()
-    if command not in COMMANDS or command in SANDBOX_COMMANDS or command == "allow":
-        _init_new_location(cwd, command)
     if command in ("trust", "init", "selftest", "audit", "du", "prune"):
         # These must work while vankila.toml is unapproved, or even unparseable.
         # `audit` most of all: a tampered file is when you want the log.
         # `du` and `prune` look at every sandbox, not this project.
         return load_project(cwd, read_project_file=False)
-    return trust.load_approved(cwd)
+    needs_file = command not in COMMANDS or command in SANDBOX_COMMANDS or command == "allow"
+    if needs_file:
+        trust.check_deleted_configs(cwd)
+        _ensure_project_file(cwd)
+    return trust.load_approved(cwd, require_file=needs_file)
 
 
 def _in_sandbox(project: Project, command: list[str], assume_yes: bool) -> int:
@@ -158,7 +164,7 @@ def cmd_trust(project: Project, argv: list[str], assume_yes: bool) -> int:
     had_approval = trust.approved_text(project) is not None
     if trust.ensure_trusted(project, force_prompt=True) is None:
         if had_approval:
-            ok(f"Accepted the deletion of {PROJECT_FILE}")
+            ok(f"Accepted the deletion of {PROJECT_FILE}. The next sandbox run writes a new one.")
         else:
             info(f"No {PROJECT_FILE} here")
         return 0
@@ -229,6 +235,9 @@ def cmd_status(project: Project, argv: list[str], assume_yes: bool) -> int:
     color = green if state == "running" else dim
     say(f"  state     {color(state)}  {dim(project.machine)}")
     say(f"  guest     {project.guest_root}")
+    if not os.path.lexists(project.root / PROJECT_FILE):
+        say(f"  config    {yellow(f'no {PROJECT_FILE} yet')}  {dim('the first sandbox run writes one')}")
+        return _auth_table(project)
     sandbox_cfg = project.config["sandbox"]
     size = f"{sandbox_cfg['cpus']} vCPU, {sandbox_cfg['memory']} MiB"
     if smol and status and state == "running":
