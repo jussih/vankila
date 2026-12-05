@@ -108,7 +108,7 @@ allow_private = ["10.20.0.0/16"]        # e.g. an internal registry
 
 [sandbox]
 cpus = 4
-memory = 8192                           # MiB; a cap, only touched memory is used
+memory = 4096                           # MiB; a cap, only touched memory is used
 overlay = 20                            # GiB, persistent root filesystem changes (packages, caches)
 storage = 20                            # GiB, image layers and container data
 ports = ["3000", "8080:80"]

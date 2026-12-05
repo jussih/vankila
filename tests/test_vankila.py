@@ -972,6 +972,7 @@ class Rendering(unittest.TestCase):
             data = tomllib.loads(config.render_template(root))
             self.assertIn("crates", data["network"]["presets"])
             self.assertNotIn("npm", data["network"]["presets"])
+            self.assertEqual(data["sandbox"]["memory"], 4096)
 
     def test_provision_script_is_valid_bash(self):
         script = ROOT / "src" / "vankila" / "assets" / "provision.sh"

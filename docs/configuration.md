@@ -188,7 +188,7 @@ The allow list limits accidents, not a determined guest. See
 | Key | Default | Meaning |
 |---|---|---|
 | `cpus` | `4` | vCPUs |
-| `memory` | `8192` | MiB. A cap: only touched memory is used |
+| `memory` | `8192` | MiB. A cap: only touched memory is used. `vk init` writes `4096` |
 | `overlay` | `20` | GiB, for persistent changes to the VM's root filesystem (installed packages, caches, files outside the mounts). Raise it on "no space left on device" |
 | `storage` | `20` | GiB, for image layers and container data. Matters for large images or containers run inside the VM |
 | `ports` | `[]` | Forwarded ports: `"3000"` or `"8080:80"` |

@@ -290,7 +290,7 @@ allow = []                     # e.g. "api.stripe.com", "*.example.com"
 
 [sandbox]
 cpus = 4
-memory = 8192                  # MiB; a cap, only touched memory is used
+memory = 4096                  # MiB; a cap, only touched memory is used
 ports = []                     # e.g. "3000" or "8080:80"
 setup = []                     # run once, as the agent user, on a new sandbox
 
