@@ -45,6 +45,10 @@ again. `vk status` prints the machine name.
 `vk rm` keeps this state. `vk rm --state` deletes `projects/<machine>/`, but not the approval or the
 audit log.
 
+`vk rm` acts on the project you run it in. `vk rm <path>` instead removes the sandbox `vk ls` lists
+under that exact path (or machine name) from anywhere, including one whose project directory is gone
+or was moved. It never matches a parent project, and doesn't read any `vankila.toml`.
+
 ### Data (`$XDG_DATA_HOME/vankila`, default `~/.local/share/vankila`)
 
 | Path | Purpose |

@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1036,6 +1037,92 @@ class DiskUsage(Env):
         self.assertEqual(self.vk("ls"), 0)
         self.assertIn("removed", self.output)
         self.assertIn(str(self.project), self.output)
+
+    def test_rm_path_removes_a_sandbox_whose_project_is_gone(self):
+        self.assertEqual(self.vk("true"), 0)
+        project = config.load_project(self.project)
+        state_dir = project.state_dir
+        self.assertTrue(state_dir.is_dir())
+        shutil.rmtree(self.project)
+        os.chdir(self.home)
+        self.assertEqual(self.vk("rm", str(self.project), "--state"), 0)
+        self.assertTrue(self.calls("machine", "delete", "--name", project.machine))
+        self.assertFalse(state_dir.exists())
+        self.assertEqual(self.vk("ls"), 0)
+        self.assertNotIn(str(self.project), self.output)
+
+    def test_rm_path_never_matches_a_parent_project(self):
+        parent = self.project.parent
+        (parent / ".git").mkdir()
+        (self.project / ".git").mkdir()
+        self.assertEqual(self.vk("true"), 0)
+        os.chdir(parent)
+        self.assertEqual(self.vk("true"), 0)
+        child, outer = config.load_project(self.project), config.load_project(parent)
+        shutil.rmtree(self.project)
+        self.assertEqual(self.vk("rm", str(self.project)), 0)
+        deleted = [c["argv"][3] for c in self.calls("machine", "delete") if "--force" in c["argv"]]
+        self.assertIn(child.machine, deleted)
+        self.assertNotIn(outer.machine, deleted)
+
+    def test_rm_path_unknown_fails_and_deletes_nothing(self):
+        self.assertEqual(self.vk("true"), 0)
+        before = len(self.calls("machine", "delete"))
+        self.assertEqual(self.vk("rm", str(self.home / "nowhere")), 1)
+        self.assertIn("no sandbox for", self.output)
+        self.assertEqual(len(self.calls("machine", "delete")), before)
+
+    def test_rm_path_of_a_removed_sandbox_needs_state(self):
+        self.assertEqual(self.vk("true"), 0)
+        state_dir = config.load_project(self.project).state_dir
+        self.assertEqual(self.vk("rm"), 0)
+        self.assertEqual(self.vk("rm", str(self.project)), 1)
+        self.assertIn("add --state", self.output)
+        self.assertTrue(state_dir.exists())
+        self.assertEqual(self.vk("rm", str(self.project), "--state"), 0)
+        self.assertFalse(state_dir.exists())
+
+    def test_rm_path_by_machine_name_ignores_an_unapproved_cwd(self):
+        self.assertEqual(self.vk("true"), 0)
+        project = config.load_project(self.project)
+        (self.project / "vankila.toml").write_text("[network]\nallow = [\"evil.example\"]\n")
+        self.assertEqual(self.vk("rm", project.machine, "--state"), 0)
+        self.assertTrue(self.calls("machine", "delete", "--name", project.machine))
+        self.assertFalse(project.state_dir.exists())
+
+    def add_machine(self, name, root):
+        data = json.loads(self.state_file.read_text())
+        data["machines"][name] = {"name": name, "state": "stopped", "labels": {"vankila": "1", "vankila.root": root},
+                                  "allowed_hosts": []}
+        self.state_file.write_text(json.dumps(data))
+
+    def test_rm_path_of_a_removed_sandbox_deletes_no_machine(self):
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(self.vk("rm"), 0)
+        before = len(self.calls("machine", "delete"))
+        self.assertEqual(self.vk("rm", str(self.project), "--state"), 0)
+        self.assertEqual(len(self.calls("machine", "delete")), before)
+
+    def test_rm_path_refuses_a_name_vk_does_not_make(self):
+        self.assertEqual(self.vk("true"), 0)
+        victim = Path(os.environ["XDG_STATE_HOME"]) / "victim"
+        victim.mkdir()
+        self.add_machine("vk-x-00000000/../../../victim", "/gone/evil")
+        self.assertEqual(self.vk("rm", "/gone/evil", "--state"), 1)
+        self.assertIn("refusing", self.output)
+        self.assertTrue(victim.exists())
+        self.assertFalse(self.calls("machine", "delete", "--name", "vk-x-00000000/../../../victim"))
+
+    def test_rm_path_refuses_an_ambiguous_match(self):
+        self.assertEqual(self.vk("true"), 0)
+        machine = config.load_project(self.project).machine
+        self.add_machine("vk-demo-ffffffff", str(self.project))
+        before = len(self.calls("machine", "delete"))
+        self.assertEqual(self.vk("rm", str(self.project)), 1)
+        self.assertIn("matches 2 sandboxes", self.output)
+        self.assertEqual(len(self.calls("machine", "delete")), before)
+        self.assertEqual(self.vk("rm", machine), 0)  # The machine name picks one.
+        self.assertTrue(self.calls("machine", "delete", "--name", machine))
 
     def test_ls_needs_no_approval(self):
         (self.project / "vankila.toml").write_text("[network]\nallow = []\n")

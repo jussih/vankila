@@ -161,6 +161,8 @@ class Project:
     root: Path
     cwd: Path
     config: dict
+    # For a sandbox found in `vk ls`, whose project path may be unknown: see `vk rm PATH`.
+    machine_name: str | None = None
 
     @property
     def slug(self) -> str:
@@ -168,6 +170,8 @@ class Project:
 
     @property
     def machine(self) -> str:
+        if self.machine_name:
+            return self.machine_name
         digest = hashlib.sha256(str(self.root).encode()).hexdigest()[:8]
         return f"vk-{self.slug}-{digest}"
 

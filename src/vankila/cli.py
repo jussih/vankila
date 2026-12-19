@@ -6,6 +6,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,7 +55,8 @@ allow list, and secrets that never enter the VM.
   vk ls                  all sandboxes and images, with the disk they use
   vk prune               delete images no sandbox uses, and build leftovers
   vk stop                stop this sandbox (it restarts in about a second)
-  vk rm [--state]        delete this sandbox; --state also drops harness sessions
+  vk rm [PATH] [--state] delete this sandbox, or the one vk ls lists for PATH;
+                         --state also drops harness sessions
   vk build [--refresh]   build the image; --refresh updates all tools
 
 No setup is needed: the first run in a project writes the same vankila.toml as `vk init`.
@@ -106,6 +108,9 @@ def _is_global(argv: list[str]) -> bool:
         names = [arg for arg in argv[1:] if not arg.startswith("-")]
         builtin = {provider.name for provider in BUILTIN}
         return bool(names) and ("--rm" in argv[1:] or names[0] in builtin)
+    if argv[0] == "rm":
+        # `vk rm PATH` names its sandbox, so the directory it runs from doesn't matter.
+        return any(not arg.startswith("-") for arg in argv[1:])
     return False
 
 
@@ -393,7 +398,7 @@ def cmd_ls(project: Project, argv: list[str], assume_yes: bool) -> int:
         line += f"  {dim('·')} vk prune frees {human_size(plan.size)}"
     say(line)
     if any(box.state == "removed" for box in found.sandboxes):
-        say(dim("  State of removed sandboxes holds harness sessions. To drop it: vk -C <dir> rm --state"))
+        say(dim("  State of removed sandboxes holds harness sessions. To drop it: vk rm <path> --state"))
     return 0
 
 
@@ -453,17 +458,56 @@ def cmd_stop(project: Project, argv: list[str], assume_yes: bool) -> int:
 
 def cmd_rm(project: Project, argv: list[str], assume_yes: bool) -> int:
     parser = argparse.ArgumentParser(prog="vk rm")
+    parser.add_argument("path", nargs="?", help="a sandbox's project path, or machine name, as vk ls lists it")
     parser.add_argument("--state", action="store_true", help="also delete harness sessions and config")
     args = parser.parse_args(argv)
     smol = Smol()
-    audit.collect_denials(smol, project)
-    smol.stop(project.machine)
-    smol.delete(project.machine)
+    vm_exists = True
+    if args.path is not None:
+        project, vm_exists = _listed_sandbox(smol, args.path, args.state)
+    if vm_exists:
+        audit.collect_denials(smol, project)
+        smol.stop(project.machine)
+        smol.delete(project.machine)
     audit.record(project, "vm.delete", reason="vk rm", state_removed=args.state)
     if args.state:
         shutil.rmtree(project.state_dir, ignore_errors=True)
     ok("Removed the sandbox" + (" and its harness state" if args.state else ". Your project is untouched."))
     return 0
+
+
+# What Project.machine makes. A name from smolvm or a directory listing builds a path to delete,
+# so anything else, such as one holding "/" or "..", is refused.
+MACHINE_NAME = re.compile(r"vk-[A-Za-z0-9_-]{1,40}-[0-9a-f]{8}")
+
+
+def _listed_sandbox(smol: Smol, path: str, state: bool) -> tuple[Project, bool]:
+    """The sandbox `vk ls` lists under exactly this path or machine name, never a parent's,
+    and whether its VM still exists."""
+    expanded = Path(path).expanduser()
+    # The directory may be gone, and then there is nothing to resolve.
+    wanted = {os.path.abspath(expanded)}
+    if expanded.exists():
+        wanted.add(str(expanded.resolve()))
+    matches = [b for b in usage.collect(smol).sandboxes if b.root in wanted or b.machine == path]
+    if not matches:
+        raise Fail(f"no sandbox for {path}", "vk ls lists them, by project path")
+    if len(matches) > 1:
+        raise Fail(f"{path} matches {len(matches)} sandboxes: {', '.join(b.machine for b in matches)}",
+                   "give the machine name of the one to remove")
+    box = matches[0]
+    if not MACHINE_NAME.fullmatch(box.machine):
+        raise Fail(f"refusing to remove {box.machine!r}: not a sandbox name vk makes")
+    if box.state == "removed" and not state:
+        raise Fail(f"the sandbox for {path} is already removed",
+                   "only harness state is left; add --state to delete it")
+    root = Path(box.root)
+    # The machine's own name: when its project path is unknown, `root` is only a label.
+    project = Project(root=root, cwd=root, config={}, machine_name=box.machine)
+    if project.state_dir.parent != usage.projects_dir():
+        raise Fail(f"refusing to remove {box.machine!r}: its state isn't under {usage.projects_dir()}")
+    # A removed sandbox has no VM: deleting by name could only hit some other machine.
+    return project, box.state != "removed"
 
 
 def cmd_build(project: Project, argv: list[str], assume_yes: bool) -> int:

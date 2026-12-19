@@ -71,7 +71,7 @@ the pin does and doesn't prove.
 | `vk auth [name]` | Show or store credentials |
 | `vk trust` | Review and approve a changed `vankila.toml` |
 | `vk ls` | Sandboxes and images, with their disk use and the total |
-| `vk stop`, `vk rm [--state]` | Manage sandboxes |
+| `vk stop`, `vk rm [path] [--state]` | Manage sandboxes; `vk rm <path>` removes one `vk ls` lists, even if its directory is gone |
 | `vk build --refresh` | Rebuild the image with the latest tools |
 | `vk prune [--dry-run]` | Delete images no sandbox uses, and leftovers from builds |
 
