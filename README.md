@@ -70,9 +70,9 @@ the pin does and doesn't prove.
 | `vk allow api.stripe.com` | Allow a host for this project |
 | `vk auth [name]` | Show or store credentials |
 | `vk trust` | Review and approve a changed `vankila.toml` |
-| `vk ls`, `vk stop`, `vk rm [--state]` | Manage sandboxes |
+| `vk ls` | Sandboxes and images, with their disk use and the total |
+| `vk stop`, `vk rm [--state]` | Manage sandboxes |
 | `vk build --refresh` | Rebuild the image with the latest tools |
-| `vk du` | Disk used by images, sandbox disks and harness state, with the total |
 | `vk prune [--dry-run]` | Delete images no sandbox uses, and leftovers from builds |
 
 Each project (nearest `vankila.toml`, else git root) gets its own VM, mounted at

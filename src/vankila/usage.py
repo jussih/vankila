@@ -24,6 +24,7 @@ class Image:
     hash: str
     path: Path
     size: int           # with its build log
+    built: float        # when base.smolmachine was written, epoch seconds
     users: list[str] = field(default_factory=list)
 
     @property
@@ -124,18 +125,29 @@ def collect(smol: Smol | None) -> Usage:
                 users = [s.root for s in sandboxes if s.image == entry.name and s.state != "removed"]
                 log = entry.with_name(f"{entry.name}.log")
                 size = tree_size(entry)[0] + (log.stat().st_blocks * 512 if log.is_file() else 0)
-                images.append(Image(entry.name, entry, size, users))
+                built_at = (entry / "base.smolmachine").stat().st_mtime
+                images.append(Image(entry.name, entry, size, built_at, users))
             elif entry.suffix == ".log" and entry.stem in built:
                 continue
             elif entry.is_dir():
                 leftovers.append((entry, tree_size(entry)[0]))
             elif entry.is_file():
                 leftovers.append((entry, entry.stat().st_blocks * 512))
+    images.sort(key=lambda i: i.built)
     return Usage(images=images, sandboxes=sandboxes, leftovers=leftovers, smolvm_available=smol is not None)
 
 
-# A build writes its log and staging directory as it goes: leave young ones alone.
-LEFTOVER_MIN_AGE_S = 3600
+# A build writes its log and staging directory as it goes, and a sandbox being created
+# isn't recorded as using its image until it exists: leave anything this young alone.
+MIN_AGE_S = 3600
+
+
+def _age(path: Path, now: float) -> float:
+    """Seconds since `path` changed; 0 if it just went away, as a build's staging directory does."""
+    try:
+        return now - path.lstat().st_mtime
+    except FileNotFoundError:
+        return 0
 
 
 @dataclass
@@ -152,9 +164,9 @@ class PrunePlan:
 def plan_prune(usage: Usage, keep: set[str]) -> PrunePlan:
     """Images no sandbox was created from, apart from those in `keep`, and old build leftovers."""
     now = time.time()
-    leftovers = [(path, size) for path, size in usage.leftovers
-                 if now - path.lstat().st_mtime >= LEFTOVER_MIN_AGE_S]
+    leftovers = [(path, size) for path, size in usage.leftovers if _age(path, now) >= MIN_AGE_S]
     # A sandbox reads its image while it runs, so a wrong guess would break it.
     blocked_by = [s for s in usage.sandboxes if s.state != "removed" and s.image is None]
-    images = [] if blocked_by else [i for i in usage.images if not i.users and i.hash not in keep]
+    images = [] if blocked_by else [i for i in usage.images if not i.users and i.hash not in keep
+                                    and _age(i.path, now) >= MIN_AGE_S]
     return PrunePlan(images, leftovers, blocked_by)

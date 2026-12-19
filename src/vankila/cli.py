@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from . import __version__, audit, image, sandbox, trust, usage
@@ -50,8 +51,7 @@ allow list, and secrets that never enter the VM.
   vk audit               the security event log, for looking back at a session
 
 {bold("Manage")}
-  vk ls                  all sandboxes
-  vk du                  disk used by images, sandboxes and their state
+  vk ls                  all sandboxes and images, with the disk they use
   vk prune               delete images no sandbox uses, and build leftovers
   vk stop                stop this sandbox (it restarts in about a second)
   vk rm [--state]        delete this sandbox; --state also drops harness sessions
@@ -87,7 +87,7 @@ def _ensure_project_file(cwd: Path) -> None:
     if os.path.lexists(project.root / PROJECT_FILE):
         return
     check_mountable(project.root)
-    if project.state_dir.exists():
+    if project.state_dir.exists() and not trust.had_file(project):
         # It ran on the settings a file sits on, from before projects always had one.
         # Pin those, so the sandbox isn't recreated or its allow list cut under it.
         _write_init(project.root, pinned=True)
@@ -341,25 +341,13 @@ def cmd_audit(project: Project, argv: list[str], assume_yes: bool) -> int:
     return 0
 
 
-def cmd_ls(project: Project, argv: list[str], assume_yes: bool) -> int:
-    machines = [m for m in Smol().machines() if (m.get("labels") or {}).get("vankila")]
-    if not machines:
-        info("No sandboxes yet. Try: vk claude")
-        return 0
-    for machine in machines:
-        state = machine.get("state", "?")
-        color = green if state == "running" else dim
-        say(f"  {color(f'{state:<9}')} {machine.get('labels', {}).get('vankila.root', machine.get('name'))}")
-    return 0
-
-
 def _default_image(project: Project) -> str:
     """The image a project with no [tools] of its own uses. Pruning it would mean a rebuild."""
     return image.image_hash(project.config["tools"])
 
 
-def cmd_du(project: Project, argv: list[str], assume_yes: bool) -> int:
-    argparse.ArgumentParser(prog="vk du", description="disk used by images and sandboxes").parse_args(argv)
+def cmd_ls(project: Project, argv: list[str], assume_yes: bool) -> int:
+    argparse.ArgumentParser(prog="vk ls", description="sandboxes and images, with the disk they use").parse_args(argv)
     binary = find_binary()
     found = usage.collect(Smol(binary) if binary else None)
     default = _default_image(project)
@@ -377,14 +365,15 @@ def cmd_du(project: Project, argv: list[str], assume_yes: bool) -> int:
             note = dim("default image, kept by vk prune")
         else:
             note = yellow("unused")
-        say(f"  {img.hash}  {human_size(img.size):>10}  {note}")
+        built = datetime.fromtimestamp(img.built).strftime("%Y-%m-%d %H:%M")
+        say(f"  {img.hash}  {dim(built)}  {human_size(img.size):>10}  {note}")
 
     vm_total = sum(s.disk for s in found.sandboxes)
     state_total = sum(s.state_size for s in found.sandboxes)
     say(f"{bold('Sandboxes')}  {human_size(vm_total)} disks, {human_size(state_total)} state"
         f"  {dim(str(usage.projects_dir()))}")
     if not found.sandboxes:
-        say(f"  {dim('none')}")
+        say(f"  {dim('none yet. Try: vk claude')}")
     if found.sandboxes:
         say(dim(f"  {'':<9} {'disk':>10} {'state':>10}"))
     for box in found.sandboxes:
@@ -534,7 +523,6 @@ COMMANDS = {
     "blocked": cmd_blocked,
     "audit": cmd_audit,
     "ls": cmd_ls,
-    "du": cmd_du,
     "prune": cmd_prune,
     "stop": cmd_stop,
     "rm": cmd_rm,
@@ -547,8 +535,8 @@ COMMANDS = {
 SANDBOX_COMMANDS = ("claude", "pi", "shell", "sh")
 # Work anywhere: about the host or every sandbox, never one project, so they never read
 # vankila.toml. `vk auth <name>` for a built-in credential is one too: see _is_global.
-# `du` and `prune` keep the image a new project would use, from the defaults and config.toml.
-GLOBAL_COMMANDS = ("ls", "du", "prune", "selftest")
+# `ls` and `prune` know the image a new project would use, from the defaults and config.toml.
+GLOBAL_COMMANDS = ("ls", "prune", "selftest")
 # About this location, but they must work while vankila.toml is unapproved, or even
 # unparseable. `audit` most of all: a tampered file is when you want the log.
 UNAPPROVED_OK = ("trust", "init", "audit")

@@ -53,7 +53,7 @@ audit log.
 | `images/<hash>.log` | The log of the image build |
 | `smolvm/` | The smolvm copy that `vk` downloads, if you accept its offer |
 
-`vk du` shows how much of this each image and sandbox takes: the images, each sandbox's VM disk (kept by
+`vk ls` shows how much of this each image and sandbox takes: the images, each sandbox's VM disk (kept by
 smolvm) and its `projects/<machine>/` state, and the total.
 
 Images pile up as `[tools]` changes and `vk build --refresh` runs. `vk prune` deletes every image that no
@@ -138,7 +138,7 @@ because the new starter file the next sandbox run writes may allow more. `-y` do
 guest can't reach it.
 
 Commands about the host or every sandbox never read `vankila.toml`, so they work anywhere, even next to
-an unapproved or broken file: `vk ls`, `vk du`, `vk prune`, `vk selftest`, and `vk auth <name>` for a
+an unapproved or broken file: `vk ls`, `vk prune`, `vk selftest`, and `vk auth <name>` for a
 built-in credential (or with `--rm`). `vk trust`, `vk init` and `vk audit` work while the file awaits
 approval too. Every other command loads the project's approved file, and the sandbox commands need one.
 

@@ -70,6 +70,15 @@ def forget(project: Project) -> None:
     _approved_path(project).unlink(missing_ok=True)
 
 
+def _deleted_path(project: Project) -> Path:
+    return _approved_path(project).with_suffix(".deleted")
+
+
+def had_file(project: Project) -> bool:
+    """Whether this project had an approved file, and its deletion was accepted."""
+    return _deleted_path(project).exists()
+
+
 def _show_diff(approved: str, text: str) -> None:
     diff = difflib.unified_diff(approved.splitlines(), text.splitlines(), lineterm="", n=2)
     for line in list(diff)[2:]:
@@ -91,6 +100,7 @@ def _confirm_deletion(project: Project, approved: str) -> None:
         audit.record(project, "trust.refused", change="deleted", approved_sha256=audit.text_digest(approved))
         raise Fail(f"deleting {PROJECT_FILE} not approved", "restore the file, or run `vk trust` when ready")
     forget(project)
+    _deleted_path(project).touch()
     audit.record(project, "trust.deletion_accepted", approved_sha256=audit.text_digest(approved))
 
 

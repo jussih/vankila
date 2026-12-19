@@ -286,7 +286,9 @@ def _toml(value: object) -> str:
     if isinstance(value, list):
         return "[" + ", ".join(_toml(item) for item in value) + "]"
     if isinstance(value, str):
-        return json.dumps(value)  # JSON escapes are valid in TOML basic strings.
+        # JSON's escapes are valid in TOML basic strings, apart from the surrogate pairs
+        # ensure_ascii writes for non-BMP characters. TOML also refuses a raw DEL.
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
     return str(value)
 
 

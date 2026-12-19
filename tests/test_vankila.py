@@ -90,6 +90,7 @@ class Env(unittest.TestCase):
         stale.mkdir(parents=True)
         (stale / "base.smolmachine").write_bytes(b"x" * 4096)
         (stale.parent / f"{name}.log").write_text("log")
+        os.utime(stale, (0, 0))  # Older than vk prune's grace period.
         return stale
 
     def write_config(self, text):
@@ -170,6 +171,26 @@ class FirstRun(Env):
         self.assertEqual(data["sandbox"]["memory"], 8192)
         self.assertEqual(data["network"]["presets"], config.DEFAULTS["network"]["presets"])
 
+    def test_setup_with_any_character_round_trips(self):
+        global_config = Path(os.environ["XDG_CONFIG_HOME"]) / "vankila" / "config.toml"
+        global_config.parent.mkdir(parents=True)
+        global_config.write_text('[sandbox]\nsetup = ["echo \U0001f680 ä \\\\ \\" \\t\\u007f\\u0001 ready"]\n')
+        setup = tomllib.loads(global_config.read_text())["sandbox"]["setup"]
+        self.assertEqual(setup, ["echo \U0001f680 ä \\ \" \t\x7f\x01 ready"])
+        for pinned in (False, True):
+            data = tomllib.loads(config.render_template(self.project, pinned=pinned))
+            self.assertEqual(data["sandbox"]["setup"], setup)
+
+    def test_a_sandbox_that_had_a_file_does_not_get_a_pinned_one(self):
+        self.write_config('[network]\npresets = ["claude"]\n')
+        self.assertEqual(self.vk("true"), 0)
+        (self.project / "vankila.toml").unlink()
+        with mock.patch("sys.stdin.isatty", return_value=True), \
+             mock.patch("builtins.input", return_value="y"):  # Accept the deletion, then the recreate.
+            self.assertEqual(self.vk("true"), 0)
+        self.assertEqual((self.project / "vankila.toml").read_text(), config.render_template(self.project))
+        self.assertNotIn("ran without a config", self.output)
+
     def test_a_new_file_takes_the_global_config(self):
         global_config = Path(os.environ["XDG_CONFIG_HOME"]) / "vankila" / "config.toml"
         global_config.parent.mkdir(parents=True)
@@ -195,7 +216,7 @@ class FirstRun(Env):
 
     def test_global_commands_ignore_an_unapproved_file(self):
         (self.project / "vankila.toml").write_text("not [valid toml\n")
-        for args in (("ls",), ("du",), ("prune", "-n"), ("auth", "--rm", "stripe")):
+        for args in (("ls",), ("prune", "-n"), ("auth", "--rm", "stripe")):
             self.assertEqual(self.vk(*args), 0, args)
         with mock.patch("sys.stdin", io.StringIO("sk-test\n")):
             self.assertEqual(self.vk("auth", "anthropic"), 0)
@@ -208,7 +229,7 @@ class FirstRun(Env):
         self.assertEqual(self.vk("status"), 1)
 
     def test_management_commands_write_no_file(self):
-        for command in ("status", "du", "ls", "doctor", "audit"):
+        for command in ("status", "ls", "doctor", "audit"):
             self.vk(command)
         self.assertFalse((self.project / "vankila.toml").exists())
         self.assertEqual(self.vk("status"), 0)
@@ -982,10 +1003,10 @@ class SmolvmInstall(Env):
 
 
 class DiskUsage(Env):
-    def test_du_lists_images_sandboxes_and_total(self):
+    def test_ls_lists_images_sandboxes_and_total(self):
         self.assertEqual(self.vk("true"), 0)
         self.stale_image()
-        self.assertEqual(self.vk("du"), 0)
+        self.assertEqual(self.vk("ls"), 0)
         self.assertIn("deadbeef0000", self.output)
         self.assertIn("unused", self.output)
         self.assertIn(f"used by {self.project}", self.output)
@@ -993,16 +1014,16 @@ class DiskUsage(Env):
         self.assertIn("Total", self.output)
         self.assertIn("vk prune frees 8.0 KiB", self.output)
 
-    def test_du_reports_state_left_by_a_removed_sandbox(self):
+    def test_ls_reports_state_left_by_a_removed_sandbox(self):
         self.assertEqual(self.vk("true"), 0)
         self.assertEqual(self.vk("rm"), 0)
-        self.assertEqual(self.vk("du"), 0)
+        self.assertEqual(self.vk("ls"), 0)
         self.assertIn("removed", self.output)
         self.assertIn(str(self.project), self.output)
 
-    def test_du_needs_no_approval(self):
+    def test_ls_needs_no_approval(self):
         (self.project / "vankila.toml").write_text("[network]\nallow = []\n")
-        self.assertEqual(self.vk("du"), 0)
+        self.assertEqual(self.vk("ls"), 0)
         self.assertIn("none built", self.output)
 
     def test_usage_with_no_data_dir_answer_is_not_the_cwd(self):
@@ -1041,7 +1062,26 @@ class Prune(Env):
         self.assertIn(custom, self.images())
         self.assertEqual(self.vk("rm"), 0)
         self.assertEqual(self.vk("-y", "prune"), 0)
+        self.assertIn(custom, self.images())  # Just used: it may be a sandbox being created.
+        os.utime(Path(os.environ["XDG_DATA_HOME"]) / "vankila" / "images" / custom, (0, 0))
+        self.assertEqual(self.vk("-y", "prune"), 0)
         self.assertNotIn(custom, self.images())
+
+    def test_prune_keeps_an_image_a_sandbox_is_being_created_from(self):
+        self.write_config('[tools]\napt = ["jq"]\n')
+        self.assertEqual(self.vk("true"), 0)
+        self.assertEqual(self.vk("rm"), 0)  # The image is now unused.
+        custom = image.image_hash(config.load_project(self.project).config["tools"])
+        os.utime(Path(os.environ["XDG_DATA_HOME"]) / "vankila" / "images" / custom, (0, 0))
+        run = smol.Smol.run
+
+        def prune_during_create(smolvm, *args, **kwargs):
+            if args[:2] == ("machine", "create") and "--from" in args:
+                self.assertEqual(self.vk("-y", "prune"), 0)
+            return run(smolvm, *args, **kwargs)
+        with mock.patch.object(smol.Smol, "run", prune_during_create):
+            self.assertEqual(self.vk("true"), 0)
+        self.assertIn(custom, self.images())
 
     def test_dry_run_and_no_tty_delete_nothing(self):
         stale = self.stale_image()

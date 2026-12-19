@@ -251,6 +251,9 @@ def ensure_running(smol: Smol, project: Project, assume_yes: bool = False) -> li
     check_kvm()
     image.build(smol, project)
     tools = project.config["tools"]
+    # Until _save_desired, nothing records that this sandbox uses the image: a fresh
+    # mtime tells `vk prune` to leave it be. The directory's, as image_id reads the file's.
+    os.utime(image.image_dir(tools))
     age = image.image_age_days(tools)
     if age >= image.MAX_AGE_DAYS:
         info(dim(f"The image is {age} days old. `vk build --refresh` updates the tools."))
