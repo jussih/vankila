@@ -25,6 +25,7 @@ class Image:
     path: Path
     size: int           # with its build log
     built: float        # when base.smolmachine was written, epoch seconds
+    used: float         # the directory's mtime: a sandbox start touches it, as does a build
     users: list[str] = field(default_factory=list)
 
     @property
@@ -126,7 +127,7 @@ def collect(smol: Smol | None) -> Usage:
                 log = entry.with_name(f"{entry.name}.log")
                 size = tree_size(entry)[0] + (log.stat().st_blocks * 512 if log.is_file() else 0)
                 built_at = (entry / "base.smolmachine").stat().st_mtime
-                images.append(Image(entry.name, entry, size, built_at, users))
+                images.append(Image(entry.name, entry, size, built_at, entry.stat().st_mtime, users))
             elif entry.suffix == ".log" and entry.stem in built:
                 continue
             elif entry.is_dir():

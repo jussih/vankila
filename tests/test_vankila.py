@@ -1014,6 +1014,14 @@ class DiskUsage(Env):
         self.assertIn("Total", self.output)
         self.assertIn("vk prune frees 8.0 KiB", self.output)
 
+    def test_ls_shows_when_an_image_was_built_and_last_used(self):
+        stale = self.stale_image()
+        os.utime(stale / "base.smolmachine", (0, 86400))
+        os.utime(stale, (0, 2 * 86400))
+        self.assertEqual(self.vk("ls"), 0)
+        built, used = (datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") for t in (86400, 2 * 86400))
+        self.assertRegex(self.output, rf"deadbeef0000  {built}  {used} ")
+
     def test_ls_reports_state_left_by_a_removed_sandbox(self):
         self.assertEqual(self.vk("true"), 0)
         self.assertEqual(self.vk("rm"), 0)

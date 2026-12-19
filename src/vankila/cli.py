@@ -357,6 +357,8 @@ def cmd_ls(project: Project, argv: list[str], assume_yes: bool) -> int:
     say(f"{bold('Images')}  {human_size(images_total)}  {dim(str(usage.images_dir()))}")
     if not found.images:
         say(f"  {dim('none built')}")
+    else:
+        say(dim(f"  {'':<12}  {'built':<16}  {'last used':<16}  {'size':>10}"))
     for img in found.images:
         if img.users:
             who = clean(img.users[0]) + (f" and {len(img.users) - 1} more" if len(img.users) > 1 else "")
@@ -365,8 +367,9 @@ def cmd_ls(project: Project, argv: list[str], assume_yes: bool) -> int:
             note = dim("default image, kept by vk prune")
         else:
             note = yellow("unused")
-        built = datetime.fromtimestamp(img.built).strftime("%Y-%m-%d %H:%M")
-        say(f"  {img.hash}  {dim(built)}  {human_size(img.size):>10}  {note}")
+        built, used = (datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M") for t in (img.built, img.used))
+        say(f"  {img.hash}  {dim(built)}  {dim(used)}  {human_size(img.size):>10}  {note}")
+    say("")
 
     vm_total = sum(s.disk for s in found.sandboxes)
     state_total = sum(s.state_size for s in found.sandboxes)
