@@ -51,6 +51,12 @@ class Env(unittest.TestCase):
         kvm = mock.patch("vankila.sandbox.check_kvm")
         kvm.start()
         self.addCleanup(kvm.stop)
+        # Behave the same whether or not the tests run from a terminal: no tty unless a test
+        # patches one in, and a prompt it didn't expect fails instead of waiting for an answer.
+        for patcher in (mock.patch("sys.stdin.isatty", return_value=False),
+                        mock.patch("builtins.input", side_effect=AssertionError("unexpected prompt"))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         cwd = os.getcwd()
         os.chdir(self.project)
         self.addCleanup(os.chdir, cwd)
@@ -897,7 +903,9 @@ class Audit(Env):
 
 class Confinement(Env):
     def probe(self, code, read_only=(), read_write=()):
-        spec = {"read_only": ["/usr", "/lib", "/lib64", "/etc", *read_only], "read_write": list(read_write)}
+        # The interpreter's own prefixes too: under a venv it reads pyvenv.cfg and a stdlib outside /usr.
+        system = ["/usr", "/lib", "/lib64", "/etc", sys.prefix, sys.base_prefix]
+        spec = {"read_only": [*system, *read_only], "read_write": list(read_write)}
         return subprocess.run(
             confine.wrapper_command(spec, [sys.executable, "-I", "-c", code]),
             capture_output=True, text=True, check=False,

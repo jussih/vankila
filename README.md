@@ -191,8 +191,8 @@ Pi's own `/login` still works, but then its token is stored inside the sandbox s
 ## Development
 
 ```console
-$ python3 -m unittest discover -s tests   # host-side logic, against a fake smolvm
-$ uv run vk selftest                      # real VMs; needs KVM
+$ uv run pytest          # host-side logic, against a fake smolvm
+$ uv run vk selftest     # real VMs; needs KVM
 ```
 
 | Path | Purpose |
