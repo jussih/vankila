@@ -1,6 +1,6 @@
 [project]
 name = "vankila"
-version = "0.2.0"
+version = "0.3.0"
 description = "Jail your coding agents in micro-VMs: controlled egress, hardened registries, secrets injected at the boundary."
 readme = "README.md"
 requires-python = ">=3.11"
